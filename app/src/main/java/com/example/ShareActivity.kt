@@ -50,9 +50,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import com.example.data.AppDatabase
 import com.example.data.Note
+import com.example.ui.theme.AppThemePrefs
+import com.example.ui.theme.LocalAppDarkTheme
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.getAppNoteColor
+import com.example.ui.theme.getAppNoteOnColor
+import com.example.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.launch
 
 class ShareActivity : ComponentActivity() {
@@ -106,7 +114,12 @@ class ShareActivity : ComponentActivity() {
         }
 
         setContent {
-            MyApplicationTheme {
+            val savedThemeMode = remember { AppThemePrefs.getThemeMode(this) }
+            val savedAppTheme = remember { AppThemePrefs.getAppTheme(this) }
+            MyApplicationTheme(
+                darkTheme = resolveDarkTheme(savedThemeMode),
+                appTheme = savedAppTheme
+            ) {
                 ShareOverlayScreen(
                     initialImageUri = initialImageUri,
                     initialAttachmentUri = initialAttachmentUri,
@@ -204,8 +217,12 @@ fun ShareOverlayScreen(
     onSave: (title: String, content: String, category: String, colorIndex: Int, isPinned: Boolean, imageUri: String?, isTaskList: Boolean, webUrl: String?, isScheduled: Boolean, scheduledTime: Long?, repeatFrequency: String?, tags: String?, autoTags: String?, attachmentUri: String?, imageUrl: String?, imageStoragePath: String?, isPersistentNotification: Boolean, noteId: String) -> Unit
 ) {
     var selectedColorIndex by remember { mutableStateOf(0) }
-    val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
-    val dialogBg = getNoteColor(selectedColorIndex, darkTheme)
+    val darkTheme = LocalAppDarkTheme.current
+    val dialogBg by animateColorAsState(
+        targetValue = getNoteColor(selectedColorIndex, darkTheme),
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "shareDialogBg"
+    )
     val noteId = remember { java.util.UUID.randomUUID().toString() }
 
     Box(
@@ -349,7 +366,11 @@ fun ShareEditorContent(
     val categories = remember { com.example.data.CategoryPrefs.getCategories(context) }
 
     val keyboardController = LocalSoftwareKeyboardController.current
-    val onDialogText = getNoteOnColor(selectedColorIndex, androidx.compose.foundation.isSystemInDarkTheme())
+    val onDialogText by animateColorAsState(
+        targetValue = getNoteOnColor(selectedColorIndex, LocalAppDarkTheme.current),
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "shareDialogText"
+    )
     val scope = rememberCoroutineScope()
 
     // Automatically detect shared URL and pre-trigger extraction
@@ -1396,9 +1417,10 @@ fun ShareEditorContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isDarkNow = LocalAppDarkTheme.current
                 for (i in 0..6) {
-                    val color = getNoteColor(i, true)
-                    val onColor = getNoteOnColor(i, true)
+                    val color = getNoteColor(i, isDarkNow)
+                    val onColor = getNoteOnColor(i, isDarkNow)
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -1535,29 +1557,11 @@ fun ShareEditorContent(
 
 @Composable
 private fun getNoteColor(colorIndex: Int, darkTheme: Boolean): Color {
-    return when (colorIndex) {
-        0 -> Color(0xFF2B2930)
-        1 -> Color(0xFF3D2C2E)
-        2 -> Color(0xFF3C312B)
-        3 -> Color(0xFF3B3929)
-        4 -> Color(0xFF2B3A34)
-        5 -> Color(0xFF273240)
-        6 -> Color(0xFF332D41)
-        else -> Color(0xFF2B2930)
-    }
+    return getAppNoteColor(colorIndex, darkTheme)
 }
 
 @Composable
 private fun getNoteOnColor(colorIndex: Int, darkTheme: Boolean): Color {
-    return when (colorIndex) {
-        0 -> Color(0xFFE6E1E5)
-        1 -> Color(0xFFFFD9DF)
-        2 -> Color(0xFFFFDEC7)
-        3 -> Color(0xFFFFF3BE)
-        4 -> Color(0xFFCBF1D9)
-        5 -> Color(0xFFCFE4FF)
-        6 -> Color(0xFFD0BCFF)
-        else -> Color(0xFFE6E1E5)
-    }
+    return getAppNoteOnColor(colorIndex, darkTheme)
 }
 

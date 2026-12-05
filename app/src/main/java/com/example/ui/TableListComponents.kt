@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -106,11 +108,31 @@ fun TableListNoteComponent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.85f,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                )
+            )
             .padding(bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // --- Edit Mode Control Bar (+R, Manage Columns, +C) ---
-        if (isEditMode) {
+        AnimatedVisibility(
+            visible = isEditMode,
+            enter = androidx.compose.animation.expandVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.85f,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                )
+            ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
+            exit = androidx.compose.animation.shrinkVertically(
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.9f,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                )
+            ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -602,11 +624,21 @@ fun TableListNoteComponent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val checkedChevronRotation by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (showCheckedDropdown) 180f else 0f,
+                            animationSpec = androidx.compose.animation.core.spring(
+                                dampingRatio = 0.78f,
+                                stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                            ),
+                            label = "checkedChevronRotation"
+                        )
                         Icon(
-                            imageVector = if (showCheckedDropdown) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = if (showCheckedDropdown) "Collapse" else "Expand",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = checkedChevronRotation }
                         )
                         Text(
                             text = "Checked Items (${checkedItems.size})",
@@ -623,7 +655,21 @@ fun TableListNoteComponent(
                     )
                 }
 
-                AnimatedVisibility(visible = showCheckedDropdown) {
+                AnimatedVisibility(
+                    visible = showCheckedDropdown,
+                    enter = androidx.compose.animation.expandVertically(
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = 0.85f,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                        )
+                    ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)),
+                    exit = androidx.compose.animation.shrinkVertically(
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = 0.9f,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                        )
+                    ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+                ) {
                     val checkedScrollState = rememberScrollState()
                     val checkedActionsWidth = if (isEditMode) 48.dp else 0.dp
                     val checkedFixedTotalWidth = fixedCheckboxWidth + checkedActionsWidth

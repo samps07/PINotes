@@ -14,8 +14,15 @@ android {
     applicationId = "com.aistudio.notes.rkfymq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val appBuildNumber = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull())
+      ?: (project.findProperty("buildNumber")?.toString()?.toIntOrNull())
+      ?: 1
+    versionCode = appBuildNumber
+    versionName = "1.2.0"
+
+    buildConfigField("String", "APP_BUILD_NUMBER", "\"$appBuildNumber\"")
+    buildConfigField("String", "APP_RELEASE_LABEL", "\"PINotes v1.2.0 (Build #$appBuildNumber)\"")
+    buildConfigField("String", "APP_RELEASE_TAG", "\"PINotes-v1.2.0.$appBuildNumber\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

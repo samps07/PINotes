@@ -78,8 +78,15 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import kotlin.math.roundToInt
 import androidx.core.app.ActivityCompat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import com.example.ui.AppearanceSettingsContent
 import com.example.ui.CardTablePreview
+import com.example.ui.SettingsExpandableCard
+import com.example.ui.SmoothAnimatedDialog
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -92,7 +99,14 @@ import com.example.data.Note
 import com.example.data.NoteRepository
 import com.example.ui.NoteViewModel
 import com.example.ui.NoteViewModelFactory
+import com.example.ui.theme.AppTheme
+import com.example.ui.theme.AppThemePrefs
+import com.example.ui.theme.LocalAppDarkTheme
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.getAppNoteColor
+import com.example.ui.theme.getAppNoteOnColor
+import com.example.ui.theme.resolveDarkTheme
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.launch
@@ -149,6 +163,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appSettings = remember { getSharedPreferences("app_settings", Context.MODE_PRIVATE) }
             var scaleState by remember { mutableStateOf(appSettings.getFloat("app_ui_scale", 1.0f)) }
+            var themeModeState by remember { mutableStateOf(AppThemePrefs.getThemeMode(this)) }
+            var appThemeState by remember { mutableStateOf(AppThemePrefs.getAppTheme(this)) }
+            val resolvedDarkTheme = resolveDarkTheme(themeModeState)
 
             val currentDensity = androidx.compose.ui.platform.LocalDensity.current
             val adjustedDensity = androidx.compose.ui.unit.Density(
@@ -159,13 +176,26 @@ class MainActivity : ComponentActivity() {
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalDensity provides adjustedDensity
             ) {
-                MyApplicationTheme {
+                MyApplicationTheme(
+                    darkTheme = resolvedDarkTheme,
+                    appTheme = appThemeState
+                ) {
                     Scaffold(
                         modifier = Modifier.fillMaxSize()
                     ) { innerPadding ->
                         MainScreen(
                             viewModel = viewModel,
                             modifier = Modifier.padding(innerPadding),
+                            themeMode = themeModeState,
+                            appTheme = appThemeState,
+                            onThemeModeChange = { newMode ->
+                                themeModeState = newMode
+                                AppThemePrefs.setThemeMode(this@MainActivity, newMode)
+                            },
+                            onAppThemeChange = { newTheme ->
+                                appThemeState = newTheme
+                                AppThemePrefs.setAppTheme(this@MainActivity, newTheme)
+                            },
                             onScaleChange = { newScale ->
                                 scaleState = newScale
                             }
@@ -668,6 +698,10 @@ class MainActivity : ComponentActivity() {
 fun MainScreen(
     viewModel: NoteViewModel,
     modifier: Modifier = Modifier,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    appTheme: AppTheme = AppTheme.VIOLET,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    onAppThemeChange: (AppTheme) -> Unit = {},
     onScaleChange: (Float) -> Unit
 ) {
     val notes by viewModel.notesState.collectAsStateWithLifecycle()
@@ -1298,10 +1332,11 @@ fun MainScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 items(activeIncTags.toList()) { tag ->
+                                    val isDarkNow = LocalAppDarkTheme.current
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = if (isSystemInDarkTheme()) Color(0xFF1E4620) else Color(0xFFD1E7DD),
-                                        border = BorderStroke(1.dp, if (isSystemInDarkTheme()) Color(0xFF86EFAC) else Color(0xFF0F5132)),
+                                        color = if (isDarkNow) Color(0xFF1E4620) else Color(0xFFD1E7DD),
+                                        border = BorderStroke(1.dp, if (isDarkNow) Color(0xFF86EFAC) else Color(0xFF0F5132)),
                                         modifier = Modifier.clickable { viewModel.toggleTagFilter(tag) }
                                     ) {
                                         Row(
@@ -1312,23 +1347,24 @@ fun MainScreen(
                                             Icon(
                                                 imageVector = Icons.Default.Check,
                                                 contentDescription = "Included tag",
-                                                tint = if (isSystemInDarkTheme()) Color(0xFF86EFAC) else Color(0xFF0F5132),
+                                                tint = if (isDarkNow) Color(0xFF86EFAC) else Color(0xFF0F5132),
                                                 modifier = Modifier.size(12.dp)
                                             )
                                             Text(
                                                 text = "#$tag",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (isSystemInDarkTheme()) Color(0xFF86EFAC) else Color(0xFF0F5132),
+                                                color = if (isDarkNow) Color(0xFF86EFAC) else Color(0xFF0F5132),
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
                                 }
                                 items(activeExcTags.toList()) { tag ->
+                                    val isDarkNow = LocalAppDarkTheme.current
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = if (isSystemInDarkTheme()) Color(0xFF4A1212) else Color(0xFFF8D7DA),
-                                        border = BorderStroke(1.dp, if (isSystemInDarkTheme()) Color(0xFFFCA5A5) else Color(0xFF842029)),
+                                        color = if (isDarkNow) Color(0xFF4A1212) else Color(0xFFF8D7DA),
+                                        border = BorderStroke(1.dp, if (isDarkNow) Color(0xFFFCA5A5) else Color(0xFF842029)),
                                         modifier = Modifier.clickable { viewModel.toggleTagFilter(tag) }
                                     ) {
                                         Row(
@@ -1339,13 +1375,13 @@ fun MainScreen(
                                             Icon(
                                                 imageVector = Icons.Default.Close,
                                                 contentDescription = "Excluded tag",
-                                                tint = if (isSystemInDarkTheme()) Color(0xFFFCA5A5) else Color(0xFF842029),
+                                                tint = if (isDarkNow) Color(0xFFFCA5A5) else Color(0xFF842029),
                                                 modifier = Modifier.size(12.dp)
                                             )
                                             Text(
                                                 text = "#$tag",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (isSystemInDarkTheme()) Color(0xFFFCA5A5) else Color(0xFF842029),
+                                                color = if (isDarkNow) Color(0xFFFCA5A5) else Color(0xFF842029),
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -1499,7 +1535,16 @@ fun MainScreen(
                         .weight(1f),
                     color = Color.Transparent
                 ) {
-                    if (isGridLayout) {
+                    AnimatedContent(
+                        targetState = isGridLayout,
+                        transitionSpec = {
+                            (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                scaleIn(initialScale = 0.97f, animationSpec = tween(220, easing = FastOutSlowInEasing)))
+                                .togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
+                        },
+                        label = "layoutModeTransition"
+                    ) { gridMode ->
+                    if (gridMode) {
                         // Adaptive grid with 2 columns
                         LazyVerticalStaggeredGrid(
                             state = gridState,
@@ -1595,6 +1640,14 @@ fun MainScreen(
                                     isDensityCompact = isAlwaysCompact,
                                     onImageClick = { fullScreenImageUri = it },
                                     modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = tween(220),
+                                            fadeOutSpec = tween(160),
+                                            placementSpec = spring(
+                                                dampingRatio = 0.82f,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
                                         .then(dragModifier)
                                         .offset {
                                             if (draggedNoteId == note.id) {
@@ -1699,6 +1752,14 @@ fun MainScreen(
                                     isDensityCompact = isAlwaysCompact,
                                     onImageClick = { fullScreenImageUri = it },
                                     modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = tween(220),
+                                            fadeOutSpec = tween(160),
+                                            placementSpec = spring(
+                                                dampingRatio = 0.82f,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
                                         .then(dragModifier)
                                         .offset {
                                             if (draggedNoteId == note.id) {
@@ -1711,6 +1772,7 @@ fun MainScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -2163,7 +2225,7 @@ fun MainScreen(
                                     val isInc = includedTags.any { it.equals(tag, ignoreCase = true) }
                                     val isExc = excludedTags.any { it.equals(tag, ignoreCase = true) }
 
-                                    val isDark = isSystemInDarkTheme()
+                                    val isDark = LocalAppDarkTheme.current
                                     val chipBg = when {
                                         isInc -> if (isDark) Color(0xFF1E4620) else Color(0xFFD1E7DD)
                                         isExc -> if (isDark) Color(0xFF4A1212) else Color(0xFFF8D7DA)
@@ -2911,102 +2973,132 @@ fun MainScreen(
             )
         }
 
-        // Settings Dialog (About Section with dropdown items)
+        // Settings Dialog (Smooth animated modal with Appearance, Themes, consistent dropdowns, exact release version, & full buttons)
         if (showSettingsDialog) {
-            AlertDialog(
+            SmoothAnimatedDialog(
                 onDismissRequest = { showSettingsDialog = false },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Text("Settings", fontWeight = FontWeight.Bold)
-                    }
-                },
-                text = {
+                maxWidth = 480.dp,
+                widthFraction = 0.93f
+            ) { requestCloseSettings ->
+                val isDarkNow = LocalAppDarkTheme.current
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 680.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
                     ) {
-                        // Expandable Category Lock / Passcode Protection Dropdown Section
-                        var isCategoryLockExpanded by remember { mutableStateOf(false) }
-                        val isPasscodeActiveNow = remember(passcodeVersion) {
-                            com.example.data.CategoryPrefs.isPasscodeEnabled(context)
-                        }
-                        val hasExistingPasscodeNow = remember(passcodeVersion) {
-                            !com.example.data.CategoryPrefs.getPasscode(context).isNullOrBlank()
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isCategoryLockExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isCategoryLockExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isCategoryLockExpanded = !isCategoryLockExpanded }
-                                .padding(12.dp)
+                        // Dialog Header with quick Light/Dark mode toggle
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(
+                                    text = "Settings",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            // Quick 1-tap Light / Dark mode pill in header
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
+                                        onThemeModeChange(if (isDarkNow) ThemeMode.LIGHT else ThemeMode.DARK)
+                                    }
+                                    .testTag("settings_quick_theme_toggle")
                             ) {
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
+                                        imageVector = if (isDarkNow) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                        contentDescription = if (isDarkNow) "Switch to Light Mode" else "Switch to Dark Mode",
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Category Lock / Passcode",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        text = if (isDarkNow) "Light" else "Dark",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (isPasscodeActiveNow && hasExistingPasscodeNow) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                    ) {
-                                        Text(
-                                            text = if (isPasscodeActiveNow && hasExistingPasscodeNow) "Active" else "Off",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isPasscodeActiveNow && hasExistingPasscodeNow) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (isCategoryLockExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                        contentDescription = if (isCategoryLockExpanded) "Collapse" else "Expand",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // Scrollable Settings Body
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            // 0. Expandable Appearance & Themes (Light/Dark/Auto + 6 App Themes)
+                            var isAppearanceExpanded by remember { mutableStateOf(false) }
+                            SettingsExpandableCard(
+                                title = "Appearance & Themes",
+                                icon = Icons.Default.Palette,
+                                expanded = isAppearanceExpanded,
+                                onToggle = { isAppearanceExpanded = !isAppearanceExpanded },
+                                badgeText = "${themeMode.label} • ${appTheme.displayName}",
+                                badgeActive = true,
+                                modifier = Modifier.testTag("settings_appearance_card")
+                            ) {
+                                AppearanceSettingsContent(
+                                    themeMode = themeMode,
+                                    appTheme = appTheme,
+                                    onThemeModeChange = onThemeModeChange,
+                                    onAppThemeChange = onAppThemeChange
+                                )
                             }
 
-                            if (isCategoryLockExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
+                            // 1. Expandable Category Lock / Passcode Protection Dropdown Section
+                            var isCategoryLockExpanded by remember { mutableStateOf(false) }
+                            val isPasscodeActiveNow = remember(passcodeVersion) {
+                                com.example.data.CategoryPrefs.isPasscodeEnabled(context)
+                            }
+                            val hasExistingPasscodeNow = remember(passcodeVersion) {
+                                !com.example.data.CategoryPrefs.getPasscode(context).isNullOrBlank()
+                            }
+
+                            SettingsExpandableCard(
+                                title = "Category Lock / Passcode",
+                                icon = Icons.Default.Lock,
+                                expanded = isCategoryLockExpanded,
+                                onToggle = { isCategoryLockExpanded = !isCategoryLockExpanded },
+                                badgeText = if (isPasscodeActiveNow && hasExistingPasscodeNow) "Active" else "Off",
+                                badgeActive = isPasscodeActiveNow && hasExistingPasscodeNow,
+                                modifier = Modifier.testTag("settings_category_lock_card")
+                            ) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -3020,7 +3112,6 @@ fun MainScreen(
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
 
-                                    // Switch row
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3058,7 +3149,6 @@ fun MainScreen(
                                         )
                                     }
 
-                                    // Action buttons placed under dropdown
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3110,59 +3200,19 @@ fun MainScreen(
                                     }
                                 }
                             }
-                        }
 
-                        // 1. Expandable About Secure Notes Setting Item
-                        var isAboutExpanded by remember { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isAboutExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isAboutExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isAboutExpanded = !isAboutExpanded }
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // 2. Expandable About Setting Item
+                            var isAboutExpanded by remember { mutableStateOf(false) }
+                            SettingsExpandableCard(
+                                title = "About",
+                                icon = Icons.Default.Info,
+                                expanded = isAboutExpanded,
+                                onToggle = { isAboutExpanded = !isAboutExpanded },
+                                modifier = Modifier.testTag("settings_about_card")
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Info,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "About",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isAboutExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isAboutExpanded) "Collapse" else "Expand",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            if (isAboutExpanded) {
-                                Spacer(modifier = Modifier.height(8.dp))
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     Text(
-                                        text = "Secure Notes is a private offline-first personal notes manager designed to help you organize thoughts, secure URLs, construct rich interactive checklists, and automate web bookmark analysis.",
+                                        text = "PINotes is a private offline-first personal notes manager designed to help you organize thoughts, secure URLs, construct rich interactive checklists, and automate web bookmark analysis.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         lineHeight = 20.sp
                                     )
@@ -3184,11 +3234,11 @@ fun MainScreen(
                                     ) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text("💡", style = MaterialTheme.typography.bodyMedium)
-                                            Text("Offline-First Room SQLite storage with zero server leaking.", style = MaterialTheme.typography.bodyMedium)
+                                            Text("Offline-First Room SQLite storage with optional encrypted cloud sync.", style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text("✨", style = MaterialTheme.typography.bodyMedium)
-                                            Text("Gemini AI Automatic Metadata website extraction & summary.", style = MaterialTheme.typography.bodyMedium)
+                                            Text("AI Automatic Metadata website extraction & structured summaries.", style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text("📌", style = MaterialTheme.typography.bodyMedium)
@@ -3197,56 +3247,16 @@ fun MainScreen(
                                     }
                                 }
                             }
-                        }
 
-                        // 2. Expandable Groq Key Configuration Item (Formerly Gemini)
-                        var isGroqExpanded by remember { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isGroqExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isGroqExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isGroqExpanded = !isGroqExpanded }
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // 3. Expandable AI API Key Config (dropdown chevron now always visible!)
+                            var isGroqExpanded by remember { mutableStateOf(false) }
+                            SettingsExpandableCard(
+                                title = "AI API Key Config (OpenRouter / Groq)",
+                                icon = Icons.Default.VpnKey,
+                                expanded = isGroqExpanded,
+                                onToggle = { isGroqExpanded = !isGroqExpanded },
+                                modifier = Modifier.testTag("settings_api_key_card")
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.VpnKey,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "AI API Key Config (OpenRouter / Groq)",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isGroqExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isGroqExpanded) "Collapse" else "Expand",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            if (isGroqExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3294,56 +3304,16 @@ fun MainScreen(
                                     )
                                 }
                             }
-                        }
 
-                        // 3. Expandable AI Code Configuration Item (Edit AI Analysis Code)
-                        var isAiCodeExpanded by remember { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isAiCodeExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isAiCodeExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isAiCodeExpanded = !isAiCodeExpanded }
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // 4. Expandable Edit AI Analysis Prompt
+                            var isAiCodeExpanded by remember { mutableStateOf(false) }
+                            SettingsExpandableCard(
+                                title = "Edit AI Analysis Prompt",
+                                icon = Icons.Default.Code,
+                                expanded = isAiCodeExpanded,
+                                onToggle = { isAiCodeExpanded = !isAiCodeExpanded },
+                                modifier = Modifier.testTag("settings_ai_prompt_card")
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Code,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Edit AI Analysis Prompt",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isAiCodeExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isAiCodeExpanded) "Collapse" else "Expand",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            if (isAiCodeExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3402,63 +3372,25 @@ fun MainScreen(
                                     )
                                 }
                             }
-                        }
 
-                        // 3.5. Expandable Archive Section in Settings
-                        val archivedNotesList by viewModel.archivedNotesState.collectAsStateWithLifecycle()
-                        var isArchiveExpanded by remember { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isArchiveExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isArchiveExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isArchiveExpanded = !isArchiveExpanded }
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // 5. Expandable Archive Section
+                            val archivedNotesList by viewModel.archivedNotesState.collectAsStateWithLifecycle()
+                            var isArchiveExpanded by remember { mutableStateOf(false) }
+                            SettingsExpandableCard(
+                                title = "Archive",
+                                icon = Icons.Default.Archive,
+                                expanded = isArchiveExpanded,
+                                onToggle = { isArchiveExpanded = !isArchiveExpanded },
+                                badgeText = "${archivedNotesList.size}",
+                                badgeActive = archivedNotesList.isNotEmpty(),
+                                modifier = Modifier.testTag("settings_archive_card")
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Archive,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Archive (${archivedNotesList.size})",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isArchiveExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isArchiveExpanded) "Collapse" else "Expand",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            if (isArchiveExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
                                 if (archivedNotesList.isEmpty()) {
                                     Text(
                                         text = "No archived notes yet. Archived notes are hidden from the main view and kept here.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                                        modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp)
                                     )
                                 } else {
                                     Column(
@@ -3534,64 +3466,23 @@ fun MainScreen(
                                     }
                                 }
                             }
-                        }
 
-                        // 4. Expandable App UI Scaling
-                        var isScalingExpanded by remember { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isScalingExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isScalingExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isScalingExpanded = !isScalingExpanded }
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // 6. Expandable App UI Scaling
+                            var isScalingExpanded by remember { mutableStateOf(false) }
+                            val settingsPrefsForScale = remember { context.getSharedPreferences("app_settings", Context.MODE_PRIVATE) }
+                            var currentScale by remember { mutableStateOf(settingsPrefsForScale.getFloat("app_ui_scale", 1.0f)) }
+                            SettingsExpandableCard(
+                                title = "App UI Scaling",
+                                icon = Icons.Default.FormatSize,
+                                expanded = isScalingExpanded,
+                                onToggle = { isScalingExpanded = !isScalingExpanded },
+                                badgeText = "${(currentScale * 100).toInt()}%",
+                                modifier = Modifier.testTag("settings_scaling_card")
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.FormatSize,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "App UI Scaling",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isScalingExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isScalingExpanded) "Collapse" else "Expand",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            if (isScalingExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val settingsContext = LocalContext.current
-                                    val settingsPrefs = remember { settingsContext.getSharedPreferences("app_settings", Context.MODE_PRIVATE) }
-                                    var currentScale by remember { mutableStateOf(settingsPrefs.getFloat("app_ui_scale", 1.0f)) }
-
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -3614,7 +3505,7 @@ fun MainScreen(
                                         onValueChange = { newValue ->
                                             val stepScale = (newValue * 20).toInt() / 20f
                                             currentScale = stepScale
-                                            settingsPrefs.edit().putFloat("app_ui_scale", stepScale).apply()
+                                            settingsPrefsForScale.edit().putFloat("app_ui_scale", stepScale).apply()
                                             onScaleChange(stepScale)
                                         },
                                         valueRange = 0.8f..1.4f,
@@ -3630,56 +3521,16 @@ fun MainScreen(
                                     )
                                 }
                             }
-                        }
 
-                        // 5. Expandable Local Backup & Restore
-                        var isBackupExpanded by remember { mutableStateOf(false) }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isBackupExpanded) 0.3f else 0.15f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = if (isBackupExpanded) 0.25f else 0.12f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { isBackupExpanded = !isBackupExpanded }
-                                .padding(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            // 7. Expandable Local Backup & Restore
+                            var isBackupExpanded by remember { mutableStateOf(false) }
+                            SettingsExpandableCard(
+                                title = "Local Backup & Restore",
+                                icon = Icons.Default.Save,
+                                expanded = isBackupExpanded,
+                                onToggle = { isBackupExpanded = !isBackupExpanded },
+                                modifier = Modifier.testTag("settings_backup_card")
                             ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Save,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Local Backup & Restore",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (isBackupExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isBackupExpanded) "Collapse" else "Expand",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            if (isBackupExpanded) {
-                                Spacer(modifier = Modifier.height(10.dp))
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -3715,17 +3566,17 @@ fun MainScreen(
                                                         jsonArray.put(obj)
                                                     }
                                                     val jsonString = jsonArray.toString(2)
-                                                    
+
                                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                                     val clip = android.content.ClipData.newPlainText("PINotes Backup", jsonString)
                                                     clipboard.setPrimaryClip(clip)
-                                                    
+
                                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                                         type = "text/plain"
                                                         putExtra(Intent.EXTRA_TEXT, jsonString)
                                                     }
                                                     context.startActivity(Intent.createChooser(shareIntent, "Save PINotes Backup File"))
-                                                    
+
                                                     Toast.makeText(context, "Backup copied to clipboard & shared!", Toast.LENGTH_LONG).show()
                                                 } catch (e: Exception) {
                                                     Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -3755,119 +3606,157 @@ fun MainScreen(
                                     }
                                 }
                             }
-                        }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Version", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("1.2.0 (PINotes)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            // Centered Version + Exact GitHub Release Build Number
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                                    .testTag("settings_version_section"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Version",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = BuildConfig.APP_RELEASE_LABEL,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("settings_version_value")
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                ) {
+                                    Text(
+                                        text = BuildConfig.APP_RELEASE_TAG,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            // App Guide & Green "Buy me a Coffee" buttons with balanced weights so full text is always visible
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val localContextForGuide = LocalContext.current
+                                FilledTonalButton(
+                                    onClick = {
+                                        try {
+                                            val guideIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/samps07/PINote")).apply {
+                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                            }
+                                            localContextForGuide.startActivity(guideIntent)
+                                        } catch (e: Exception) {
+                                            Toast.makeText(localContextForGuide, "Could not open link", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(0.84f)
+                                        .height(48.dp)
+                                        .testTag("app_guide_button")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Book,
+                                            contentDescription = "App Guide Icon",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "App Guide",
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = { showQrDialog = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF2E7D32),
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1.16f)
+                                        .height(48.dp)
+                                        .testTag("donate_fab_button")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Coffee,
+                                            contentDescription = "Buy me a Coffee Icon",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Buy me a Coffee",
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            // "Made with ❤️ by Sam" centered
+                            Text(
+                                text = "Made with ❤️ by Sam",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .testTag("made_by_sam_footer")
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // App Guide & Green "Buy me a Coffee" buttons side-by-side of standardized equal size
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            val localContextForGuide = LocalContext.current
-                            FilledTonalButton(
-                                onClick = {
-                                    try {
-                                        val guideIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/samps07/PINote")).apply {
-                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                        }
-                                        localContextForGuide.startActivity(guideIntent)
-                                    } catch (e: Exception) {
-                                        Toast.makeText(localContextForGuide, "Could not open link", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("app_guide_button")
+                            TextButton(
+                                modifier = Modifier.testTag("settings_done_button"),
+                                onClick = requestCloseSettings
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Book,
-                                        contentDescription = "App Guide Icon",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "App Guide",
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = { showQrDialog = true },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF2E7D32),
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("donate_fab_button")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Coffee,
-                                        contentDescription = "Buy me a Coffee Icon",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Buy me a Coffee",
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1
-                                    )
-                                }
+                                Text("Done", fontWeight = FontWeight.SemiBold)
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // "Made with ❤️ by Sam" centered
-                        Text(
-                            text = "Made with ❤️ by Sam",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("made_by_sam_footer")
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        modifier = Modifier.testTag("settings_done_button"),
-                        onClick = { showSettingsDialog = false }
-                    ) {
-                        Text("Done")
                     }
                 }
-            )
+            }
         }
 
         // --- Category Lock Passcode Dialogs ---
@@ -4357,13 +4246,42 @@ fun NoteCard(
     onImageClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val darkTheme = isSystemInDarkTheme()
-    val noteBg = getNoteColor(note.colorIndex, darkTheme)
-    val noteText = getNoteOnColor(note.colorIndex, darkTheme)
+    val darkTheme = LocalAppDarkTheme.current
+    val noteBg by animateColorAsState(
+        targetValue = getNoteColor(note.colorIndex, darkTheme),
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "noteCardBg"
+    )
+    val noteText by animateColorAsState(
+        targetValue = getNoteOnColor(note.colorIndex, darkTheme),
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "noteCardText"
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isSelected) 3.dp else 1.dp,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+        label = "noteCardBorderWidth"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "noteCardBorderColor"
+    )
+    val cardElevation by animateDpAsState(
+        targetValue = if (isSelected) 6.dp else 2.dp,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+        label = "noteCardElevation"
+    )
 
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
             .testTag("note_card_${note.id}")
             .combinedClickable(
                 onClick = onEdit,
@@ -4372,10 +4290,10 @@ fun NoteCard(
         shape = RoundedCornerShape(if (isDensityCompact) 10.dp else 16.dp),
         colors = CardDefaults.cardColors(containerColor = noteBg),
         border = BorderStroke(
-            width = if (isSelected) 3.dp else 1.dp,
-            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+            width = borderWidth,
+            color = borderColor
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 6.dp else 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = cardElevation)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
         if (isCompact) {
@@ -5203,16 +5121,35 @@ fun NoteEditorDialog(
     var isTitleError by remember { mutableStateOf(false) }
 
     val keyboardController = LocalSoftwareKeyboardController.current
-    val dialogBg = getNoteColor(selectedColorIndex, isSystemInDarkTheme())
-    val onDialogText = getNoteOnColor(selectedColorIndex, isSystemInDarkTheme())
+    val isDarkTheme = LocalAppDarkTheme.current
+    val dialogBg by animateColorAsState(
+        targetValue = getNoteColor(selectedColorIndex, isDarkTheme),
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "editorDialogBg"
+    )
+    val onDialogText by animateColorAsState(
+        targetValue = getNoteOnColor(selectedColorIndex, isDarkTheme),
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "editorOnDialogText"
+    )
     val scope = rememberCoroutineScope()
 
-    Dialog(onDismissRequest = onDismiss) {
+    SmoothAnimatedDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = 520.dp,
+        widthFraction = 0.94f
+    ) { requestClose ->
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 640.dp)
-                .padding(vertical = 12.dp),
+                .heightIn(max = 660.dp)
+                .padding(vertical = 12.dp)
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ),
             shape = RoundedCornerShape(24.dp),
             color = dialogBg,
             tonalElevation = 6.dp
@@ -5233,14 +5170,28 @@ fun NoteEditorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = if (note == null) "New Note" else if (isEditMode) "Edit Note" else "",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = onDialogText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (note != null && !isEditMode) {
+                        AnimatedContent(
+                            targetState = if (note == null) "New Note" else if (isEditMode) "Edit Note" else "",
+                            transitionSpec = {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                            },
+                            label = "editorHeaderTitle"
+                        ) { headerTitle ->
+                            if (headerTitle.isNotEmpty()) {
+                                Text(
+                                    text = headerTitle,
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = onDialogText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = note != null && !isEditMode,
+                            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = spring(dampingRatio = 0.75f)),
+                            exit = fadeOut(tween(130)) + scaleOut(targetScale = 0.85f, animationSpec = tween(130))
+                        ) {
                             IconButton(
                                 onClick = { isEditMode = true },
                                 modifier = Modifier.size(32.dp).testTag("note_edit_pencil_button")
@@ -5262,12 +5213,18 @@ fun NoteEditorDialog(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                .animateContentSize(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
                             // Copy button in view mode (beside AI button, icon only)
-                            if (!isEditMode) {
+                            AnimatedVisibility(
+                                visible = !isEditMode,
+                                enter = fadeIn(tween(180)) + expandHorizontally(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)),
+                                exit = fadeOut(tween(130)) + shrinkHorizontally(tween(140))
+                            ) {
                                 IconButton(
                                     onClick = {
                                         val textToCopy = com.example.data.formatNoteTextForCopying(title, content, isTaskList, websiteUrl)
@@ -5290,6 +5247,16 @@ fun NoteEditorDialog(
                             }
 
                             // 1. AI Extraction Toggle
+                            val aiTint by animateColorAsState(
+                                targetValue = if (isAiEnabled) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.42f),
+                                animationSpec = tween(200),
+                                label = "aiToggleTint"
+                            )
+                            val aiScale by animateFloatAsState(
+                                targetValue = if (isAiEnabled) 1.12f else 1f,
+                                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                label = "aiToggleScale"
+                            )
                             IconToggleButton(
                                 checked = isAiEnabled,
                                 onCheckedChange = { 
@@ -5306,12 +5273,22 @@ fun NoteEditorDialog(
                                 Icon(
                                     imageVector = Icons.Default.AutoAwesome,
                                     contentDescription = "AI Extraction Toggle",
-                                    tint = if (isAiEnabled) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(16.dp)
+                                    tint = aiTint,
+                                    modifier = Modifier.size(16.dp).graphicsLayer { scaleX = aiScale; scaleY = aiScale }
                                 )
                             }
 
                             // 2. Checklist toggle
+                            val listTint by animateColorAsState(
+                                targetValue = if (isTaskList) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.42f),
+                                animationSpec = tween(200),
+                                label = "listToggleTint"
+                            )
+                            val listScale by animateFloatAsState(
+                                targetValue = if (isTaskList) 1.12f else 1f,
+                                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                label = "listToggleScale"
+                            )
                             IconToggleButton(
                                 checked = isTaskList,
                                 onCheckedChange = { checked ->
@@ -5333,12 +5310,22 @@ fun NoteEditorDialog(
                                 Icon(
                                     imageVector = Icons.Default.List,
                                     contentDescription = "Toggle Checklist Mode",
-                                    tint = if (isTaskList) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(16.dp)
+                                    tint = listTint,
+                                    modifier = Modifier.size(16.dp).graphicsLayer { scaleX = listScale; scaleY = listScale }
                                 )
                             }
 
                             // 3. Schedule Notification Toggle
+                            val schedTint by animateColorAsState(
+                                targetValue = if (showSchedulingWindow) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.42f),
+                                animationSpec = tween(200),
+                                label = "schedToggleTint"
+                            )
+                            val schedScale by animateFloatAsState(
+                                targetValue = if (showSchedulingWindow) 1.12f else 1f,
+                                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                label = "schedToggleScale"
+                            )
                             IconToggleButton(
                                 checked = showSchedulingWindow,
                                 onCheckedChange = {
@@ -5355,12 +5342,22 @@ fun NoteEditorDialog(
                                 Icon(
                                     imageVector = if (showSchedulingWindow) Icons.Default.Schedule else Icons.Outlined.Schedule,
                                     contentDescription = "Schedule Notification Push",
-                                    tint = if (showSchedulingWindow) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(16.dp)
+                                    tint = schedTint,
+                                    modifier = Modifier.size(16.dp).graphicsLayer { scaleX = schedScale; scaleY = schedScale }
                                 )
                             }
 
                             // 4. Pin toggle in Dialog
+                            val pinTint by animateColorAsState(
+                                targetValue = if (isPinned) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.42f),
+                                animationSpec = tween(200),
+                                label = "pinToggleTint"
+                            )
+                            val pinScale by animateFloatAsState(
+                                targetValue = if (isPinned) 1.12f else 1f,
+                                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                label = "pinToggleScale"
+                            )
                             IconToggleButton(
                                 checked = isPinned,
                                 onCheckedChange = { isPinned = it },
@@ -5369,8 +5366,8 @@ fun NoteEditorDialog(
                                 Icon(
                                     imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
                                     contentDescription = "Pin Note",
-                                    tint = if (isPinned) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(16.dp)
+                                    tint = pinTint,
+                                    modifier = Modifier.size(16.dp).graphicsLayer { scaleX = pinScale; scaleY = pinScale }
                                 )
                             }
                         }
@@ -5389,7 +5386,13 @@ fun NoteEditorDialog(
                     val context = LocalContext.current
 
                     // Upcoming Schedule Banner inside Note Editor
-                    if (isScheduled && scheduledTime != null) {
+                    AnimatedVisibility(
+                        visible = isScheduled && scheduledTime != null,
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(150))
+                    ) {
+                        val activeSchedTime = scheduledTime
+                        if (activeSchedTime != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                             shape = RoundedCornerShape(12.dp),
@@ -5409,7 +5412,7 @@ fun NoteEditorDialog(
                                 )
                                 val schedText = buildString {
                                     val df = java.text.SimpleDateFormat("MMM dd, yyyy h:mm a", java.util.Locale.getDefault())
-                                    val formattedTime = df.format(java.util.Date(scheduledTime!!))
+                                    val formattedTime = df.format(java.util.Date(activeSchedTime))
                                     when {
                                         repeatFrequency.equals("minutes", ignoreCase = true) -> {
                                             append("Upcoming Reminder: $formattedTime (Repeats every ${repeatIntervalMinutes}m)")
@@ -5435,10 +5438,16 @@ fun NoteEditorDialog(
                                 )
                             }
                         }
+                        }
                     }
 
                     // AI Extraction Input Area
-                    if (isAiEnabled) {
+                    AnimatedVisibility(
+                        visible = isAiEnabled,
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(150))
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = websiteUrl,
                             onValueChange = { websiteUrl = it },
@@ -5530,10 +5539,15 @@ fun NoteEditorDialog(
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
+                        }
                     }
 
                     // Scheduling Window Section
-                    if (showSchedulingWindow) {
+                    AnimatedVisibility(
+                        visible = showSchedulingWindow,
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(150))
+                    ) {
                         val showDateTimePicker = {
                             val calendar = java.util.Calendar.getInstance()
                             scheduledTime?.let { calendar.timeInMillis = it }
@@ -5784,7 +5798,12 @@ fun NoteEditorDialog(
                                     }
                                 }
 
-                                if (repeatFrequency.equals("minutes", ignoreCase = true)) {
+                                AnimatedVisibility(
+                                    visible = repeatFrequency.equals("minutes", ignoreCase = true),
+                                    enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                                    exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Column(
                                         modifier = Modifier
@@ -5865,6 +5884,7 @@ fun NoteEditorDialog(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
                                     }
                                 }
 
@@ -5992,53 +6012,72 @@ fun NoteEditorDialog(
                     }
 
                     // Title Input
-                    if (isEditMode) {
-                        OutlinedTextField(
-                            value = titleValue,
-                            onValueChange = {
-                                titleValue = it
-                                if (isTitleError && it.text.trim().isNotEmpty()) {
-                                    isTitleError = false
+                    AnimatedContent(
+                        targetState = isEditMode,
+                        transitionSpec = {
+                            (fadeIn(tween(200)) + expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))) togetherWith
+                                (fadeOut(tween(140)) + shrinkVertically(tween(140)))
+                        },
+                        label = "editorTitleMode"
+                    ) { editing ->
+                        if (editing) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = titleValue,
+                                    onValueChange = {
+                                        titleValue = it
+                                        if (isTitleError && it.text.trim().isNotEmpty()) {
+                                            isTitleError = false
+                                        }
+                                    },
+                                    label = { Text("Title") },
+                                    placeholder = { Text("Enter note title...") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isTitleFocused = it.isFocused }
+                                        .testTag("editor_title_input"),
+                                    singleLine = true,
+                                    isError = isTitleError,
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                if (isTitleError) {
+                                    Text(
+                                        text = "Title cannot be empty",
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+                                    )
                                 }
-                            },
-                            label = { Text("Title") },
-                            placeholder = { Text("Enter note title...") },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { isTitleFocused = it.isFocused }
-                                .testTag("editor_title_input"),
-                            singleLine = true,
-                            isError = isTitleError,
-                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        if (isTitleError) {
+                            }
+                        } else {
                             Text(
-                                text = "Title cannot be empty",
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+                                text = title.ifEmpty { "Untitled" },
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = onDialogText,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                         }
-                    } else {
-                        Text(
-                            text = title.ifEmpty { "Untitled" },
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = onDialogText,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // Note Body Area (Dynamic depending on isTaskList checklist mode)
-                    if (isTaskList) {
+                    AnimatedContent(
+                        targetState = Pair(isTaskList, isEditMode),
+                        transitionSpec = {
+                            fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(150, easing = FastOutSlowInEasing))
+                        },
+                        label = "editorBodyMode"
+                    ) { (taskMode, editBodyMode) ->
+                    if (taskMode) {
                         com.example.ui.TableListNoteComponent(
                             content = content,
                             onContentChange = { newContent -> content = newContent },
-                            isEditMode = isEditMode,
+                            isEditMode = editBodyMode,
                             onSaveRequested = {
                                 val autoFunc = onAutoSave ?: onSave
                                 autoFunc(
@@ -6067,7 +6106,8 @@ fun NoteEditorDialog(
                             onDialogTextColor = onDialogText
                         )
                     } else {
-                        if (isEditMode) {
+                        if (editBodyMode) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                             // Standard rich multiline input with real-time visual formatting
                             OutlinedTextField(
                                 value = contentValue,
@@ -6185,6 +6225,7 @@ fun NoteEditorDialog(
                                     }
                                 }
                             }
+                            }
                         } else {
                             // Beautiful rich body text display in View Mode
                             Column(
@@ -6224,6 +6265,7 @@ fun NoteEditorDialog(
                                 )
                             }
                         }
+                    }
                     }
 
                     // Image and Document attachments section
@@ -6470,7 +6512,12 @@ fun NoteEditorDialog(
                         }
                     }
 
-                    if (isEditMode) {
+                    AnimatedVisibility(
+                        visible = isEditMode,
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
                                 pickerLauncher.launch(
@@ -6518,6 +6565,7 @@ fun NoteEditorDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Add File Attachment (PDF, Doc, etc.)")
                         }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -6529,7 +6577,12 @@ fun NoteEditorDialog(
                         color = onDialogText.copy(alpha = 0.8f)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    if (isEditMode) {
+                    AnimatedContent(
+                        targetState = isEditMode,
+                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+                        label = "editorCategoryMode"
+                    ) { editing ->
+                    if (editing) {
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -6559,6 +6612,7 @@ fun NoteEditorDialog(
                              )
                         }
                     }
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -6569,7 +6623,12 @@ fun NoteEditorDialog(
                         color = onDialogText.copy(alpha = 0.8f)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    if (isEditMode) {
+                    AnimatedContent(
+                        targetState = isEditMode,
+                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+                        label = "editorTagsMode"
+                    ) { editing ->
+                    if (editing) {
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -6660,9 +6719,15 @@ fun NoteEditorDialog(
                              )
                         }
                     }
+                    }
 
                     // Auto Tags Section (AI extracted tags)
-                    if (isAiEnabled || selectedAutoTags.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = isAiEnabled || selectedAutoTags.isNotEmpty(),
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "Auto Tags",
@@ -6740,6 +6805,7 @@ fun NoteEditorDialog(
                                 )
                             }
                         }
+                        }
                     }
 
                     if (showAddTagDialog) {
@@ -6808,47 +6874,64 @@ fun NoteEditorDialog(
                         )
                     }
 
-                    if (isEditMode) {
-                        Spacer(modifier = Modifier.height(14.dp))
+                    AnimatedVisibility(
+                        visible = isEditMode,
+                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                        // Visual Color circle picker
-                        Text(
-                            text = "Theme Color",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = onDialogText.copy(alpha = 0.8f)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (i in 0..6) {
-                                val color = getNoteColor(i, true)
-                                val onColor = getNoteOnColor(i, true)
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(color)
-                                        .border(
-                                            BorderStroke(
-                                                width = if (selectedColorIndex == i) 2.5.dp else 1.dp,
-                                                color = if (selectedColorIndex == i) MaterialTheme.colorScheme.primary else onColor.copy(alpha = 0.3f)
-                                            ),
-                                            CircleShape
-                                        )
-                                        .clickable { selectedColorIndex = i }
-                                        .testTag("editor_color_picker_$i"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (selectedColorIndex == i) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selected",
-                                            tint = onColor,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                            // Visual Color circle picker
+                            Text(
+                                text = "Theme Color",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = onDialogText.copy(alpha = 0.8f)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                for (i in 0..6) {
+                                    val color = getNoteColor(i, isDarkTheme)
+                                    val onColor = getNoteOnColor(i, isDarkTheme)
+                                    val isColorSelected = selectedColorIndex == i
+                                    val swatchScale by animateFloatAsState(
+                                        targetValue = if (isColorSelected) 1.12f else 1f,
+                                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                        label = "editorColorSwatchScale_$i"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .graphicsLayer { scaleX = swatchScale; scaleY = swatchScale }
+                                            .clip(CircleShape)
+                                            .background(color)
+                                            .border(
+                                                BorderStroke(
+                                                    width = if (isColorSelected) 2.5.dp else 1.dp,
+                                                    color = if (isColorSelected) MaterialTheme.colorScheme.primary else onColor.copy(alpha = 0.35f)
+                                                ),
+                                                CircleShape
+                                            )
+                                            .clickable { selectedColorIndex = i }
+                                            .testTag("editor_color_picker_$i"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = isColorSelected,
+                                            enter = scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(tween(150)),
+                                            exit = scaleOut(tween(120)) + fadeOut(tween(120))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = onColor,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -6913,17 +6996,22 @@ fun NoteEditorDialog(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Fixed Action Buttons
+                AnimatedContent(
+                    targetState = isEditMode,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+                    label = "editorActionFooter"
+                ) { editing ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isEditMode) {
+                    if (editing) {
                         TextButton(
                             onClick = {
                                 keyboardController?.hide()
                                 if (note == null) {
-                                    onDismiss()
+                                    requestClose()
                                 } else {
                                     isEditMode = false
                                 }
@@ -6980,7 +7068,7 @@ fun NoteEditorDialog(
                         Button(
                             onClick = {
                                 keyboardController?.hide()
-                                onDismiss()
+                                requestClose()
                             },
                             modifier = Modifier.testTag("editor_close_button"),
                             colors = ButtonDefaults.buttonColors(
@@ -6991,6 +7079,7 @@ fun NoteEditorDialog(
                             Text("Close")
                         }
                     }
+                }
                 }
             }
         }
@@ -7037,35 +7126,15 @@ fun formatNoteDate(timestamp: Long): String {
     }
 }
 
-// Helpers for mapped modern note paper styling
+// Helpers for mapped modern note paper styling (Light + Dark + Active AppTheme aware)
 @Composable
 private fun getNoteColor(colorIndex: Int, darkTheme: Boolean): Color {
-    // Elegant Dark Theme Palette values override
-    return when (colorIndex) {
-        0 -> Color(0xFF2B2930) // Elegant Dark main Card background
-        1 -> Color(0xFF3D2C2E) // Muted Elegant Burgundy
-        2 -> Color(0xFF3C312B) // Muted Warm Terracotta
-        3 -> Color(0xFF3B3929) // Muted Bronze Gold
-        4 -> Color(0xFF2B3A34) // Muted Emerald Pine
-        5 -> Color(0xFF273240) // Muted Slate Blue
-        6 -> Color(0xFF332D41) // Elegant Dark violet-accent highlight Card
-        else -> Color(0xFF2B2930)
-    }
+    return getAppNoteColor(colorIndex, darkTheme)
 }
 
 @Composable
 private fun getNoteOnColor(colorIndex: Int, darkTheme: Boolean): Color {
-    // Elegant Dark Theme Palette contrasting text/onColors
-    return when (colorIndex) {
-        0 -> Color(0xFFE6E1E5) // Elegant Dark primary text
-        1 -> Color(0xFFFFD9DF) // Cotton Soft Pink contrast
-        2 -> Color(0xFFFFDEC7) // Apricot Soft contrast
-        3 -> Color(0xFFFFF3BE) // Butter Gold contrast
-        4 -> Color(0xFFCBF1D9) // Mint Soft contrast
-        5 -> Color(0xFFCFE4FF) // Blue Ice contrast
-        6 -> Color(0xFFD0BCFF) // Elegant Dark accent purple text/onColor
-        else -> Color(0xFFE6E1E5)
-    }
+    return getAppNoteOnColor(colorIndex, darkTheme)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -7081,9 +7150,25 @@ fun InteractiveCategoryChip(
     borderColor: androidx.compose.ui.graphics.Color? = null,
     testTag: String
 ) {
-    val actualContainerColor = containerColor ?: if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-    val actualContentColor = contentColor ?: if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-    val actualBorderColor = borderColor ?: if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    val targetContainerColor = containerColor ?: if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+    val targetContentColor = contentColor ?: if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    val targetBorderColor = borderColor ?: if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+
+    val actualContainerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chipContainerColor"
+    )
+    val actualContentColor by animateColorAsState(
+        targetValue = targetContentColor,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chipContentColor"
+    )
+    val actualBorderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chipBorderColor"
+    )
 
     Surface(
         color = actualContainerColor,

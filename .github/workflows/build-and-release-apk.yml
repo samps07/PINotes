@@ -93,6 +93,8 @@ jobs:
           echo "Release configured -> Tag: $RELEASE_TAG, Title: $RELEASE_TITLE"
 
       - name: Build Debug APK
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: gradle :app:assembleDebug
 
       - name: Prepare APK for Release
