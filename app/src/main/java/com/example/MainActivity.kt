@@ -171,10 +171,12 @@ class MainActivity : ComponentActivity() {
             val resolvedDarkTheme = resolveDarkTheme(themeModeState)
 
             val currentDensity = androidx.compose.ui.platform.LocalDensity.current
-            val adjustedDensity = androidx.compose.ui.unit.Density(
-                density = currentDensity.density * scaleState,
-                fontScale = currentDensity.fontScale * scaleState
-            )
+            val adjustedDensity = remember(currentDensity, scaleState) {
+                androidx.compose.ui.unit.Density(
+                    density = currentDensity.density * scaleState,
+                    fontScale = currentDensity.fontScale
+                )
+            }
 
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalDensity provides adjustedDensity
@@ -4008,10 +4010,14 @@ fun MainScreen(
         }
 
         if (fullScreenImageUri != null) {
+            val scaledDensity = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = { fullScreenImageUri = null },
                 properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
             ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides scaledDensity
+                ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -4053,6 +4059,7 @@ fun MainScreen(
                             modifier = Modifier.size(24.dp)
                         )
                     }
+                }
                 }
             }
         }

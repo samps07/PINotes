@@ -21,17 +21,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -690,6 +697,7 @@ private fun NotificationTypePill(
  * Supports: Every N [minute/hour/day/week/month/year], weekday multi-select circles,
  * monthly day-of-month vs nth-weekday mode, Set time, Starts date, and Ends (Never / On date / After N occurrences).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RepeatsConfigDialog(
     initialRule: RecurrenceRule?,
@@ -739,10 +747,13 @@ fun RepeatsConfigDialog(
 
     val intervalVal = intervalText.toIntOrNull()?.coerceIn(1, 999) ?: 1
 
+    val scaledDensity = LocalDensity.current
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        CompositionLocalProvider(LocalDensity provides scaledDensity) {
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -752,13 +763,14 @@ fun RepeatsConfigDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         IconButton(
                             onClick = onDismiss,
@@ -772,9 +784,11 @@ fun RepeatsConfigDialog(
                         }
                         Text(
                             text = "Repeats",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -816,7 +830,7 @@ fun RepeatsConfigDialog(
                     ) {
                         Text(
                             text = "Done",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -828,6 +842,7 @@ fun RepeatsConfigDialog(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
             ) {
@@ -835,26 +850,26 @@ fun RepeatsConfigDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = "Every",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Numeric Interval Box
                         Box(
                             modifier = Modifier
-                                .width(72.dp)
-                                .height(54.dp)
+                                .width(58.dp)
+                                .height(44.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .border(
                                     1.dp,
@@ -870,7 +885,7 @@ fun RepeatsConfigDialog(
                                 },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.Center,
                                     fontWeight = FontWeight.Medium
@@ -878,7 +893,7 @@ fun RepeatsConfigDialog(
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
+                                    .padding(horizontal = 6.dp)
                                     .testTag("repeats_interval_input")
                             )
                         }
@@ -888,7 +903,7 @@ fun RepeatsConfigDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(54.dp)
+                                    .height(44.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .border(
                                         1.dp,
@@ -896,15 +911,18 @@ fun RepeatsConfigDialog(
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable { showUnitMenu = true }
-                                    .padding(horizontal = 16.dp)
+                                    .padding(horizontal = 12.dp)
                                     .testTag("repeats_unit_dropdown"),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = unit.labelFor(intervalVal),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onBackground
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Icon(
                                     imageVector = Icons.Default.ArrowDropDown,
@@ -922,6 +940,7 @@ fun RepeatsConfigDialog(
                                         text = {
                                             Text(
                                                 text = option.labelFor(intervalVal),
+                                                style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = if (option == unit) FontWeight.Bold else FontWeight.Normal,
                                                 color = if (option == unit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                             )
@@ -940,7 +959,7 @@ fun RepeatsConfigDialog(
                         }
                     }
 
-                    // Weekday Multi-Select Circles (shown for Weekly)
+                    // Weekday Multi-Select Circles (responsive so all 7 circles fit at any UI scale)
                     AnimatedVisibility(
                         visible = unit == RepeatUnit.WEEK,
                         enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
@@ -948,7 +967,7 @@ fun RepeatsConfigDialog(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RecurrenceRule.WEEKDAY_ORDER.forEach { dow ->
@@ -971,11 +990,9 @@ fun RepeatsConfigDialog(
 
                                 Box(
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(40.dp)
+                                        .weight(1f)
+                                        .height(42.dp)
                                         .clip(CircleShape)
-                                        .background(circleBg)
-                                        .border(1.dp, circleBorder, CircleShape)
                                         .clickable {
                                             selectedDays = if (isSelected) {
                                                 // Always keep at least one weekday selected
@@ -987,18 +1004,30 @@ fun RepeatsConfigDialog(
                                         .testTag("repeats_day_$dow"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = RecurrenceRule.dayInitial(dow),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = circleText
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = 36.dp)
+                                            .fillMaxWidth()
+                                            .aspectRatio(1f)
+                                            .clip(CircleShape)
+                                            .background(circleBg)
+                                            .border(1.dp, circleBorder, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = RecurrenceRule.dayInitial(dow),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = circleText,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Monthly mode selector (Day of month vs Nth weekday)
+                    // Monthly mode selector (wraps cleanly at larger UI scales)
                     AnimatedVisibility(
                         visible = unit == RepeatUnit.MONTH,
                         enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
@@ -1010,21 +1039,22 @@ fun RepeatsConfigDialog(
                         val nthLabel = remember(startDateMillis) {
                             RecurrenceRule.describeMonthlyNthWeekday(startDateMillis)
                         }
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             FilterChip(
                                 selected = monthlyMode == MonthlyMode.DAY_OF_MONTH,
                                 onClick = { monthlyMode = MonthlyMode.DAY_OF_MONTH },
-                                label = { Text("On day $dom") },
+                                label = { Text("On day $dom", style = MaterialTheme.typography.labelMedium) },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("repeats_monthly_day")
                             )
                             FilterChip(
                                 selected = monthlyMode == MonthlyMode.NTH_WEEKDAY,
                                 onClick = { monthlyMode = MonthlyMode.NTH_WEEKDAY },
-                                label = { Text("On $nthLabel") },
+                                label = { Text("On $nthLabel", style = MaterialTheme.typography.labelMedium) },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("repeats_monthly_nth")
                             )
@@ -1035,7 +1065,7 @@ fun RepeatsConfigDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .height(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .border(
                                 1.dp,
@@ -1055,7 +1085,7 @@ fun RepeatsConfigDialog(
                                     false
                                 ).show()
                             }
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 12.dp)
                             .testTag("repeats_set_time_btn"),
                         contentAlignment = Alignment.CenterStart
                     ) {
@@ -1065,8 +1095,10 @@ fun RepeatsConfigDialog(
                             } else {
                                 "Set time"
                             },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (hasExplicitTime) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (hasExplicitTime) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1077,12 +1109,12 @@ fun RepeatsConfigDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = "Starts",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -1090,7 +1122,7 @@ fun RepeatsConfigDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .height(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .border(
                                 1.dp,
@@ -1102,14 +1134,16 @@ fun RepeatsConfigDialog(
                                     startDateMillis = pickedMillis
                                 }
                             }
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 12.dp)
                             .testTag("repeats_starts_date_btn"),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
                             text = RecurrenceRule.formatStartsDate(startDateMillis),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onBackground
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1120,12 +1154,12 @@ fun RepeatsConfigDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "Ends",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -1136,7 +1170,7 @@ fun RepeatsConfigDialog(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { endType = RepeatEndType.NEVER }
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 2.dp)
                             .testTag("repeats_end_never"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1144,10 +1178,10 @@ fun RepeatsConfigDialog(
                             selected = endType == RepeatEndType.NEVER,
                             onClick = { endType = RepeatEndType.NEVER }
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Never",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
@@ -1164,7 +1198,7 @@ fun RepeatsConfigDialog(
                                     endDateMillis = picked
                                 }
                             }
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 2.dp)
                             .testTag("repeats_end_on"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1172,19 +1206,18 @@ fun RepeatsConfigDialog(
                             selected = isEndOn,
                             onClick = { endType = RepeatEndType.ON_DATE }
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "On",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEndOn) 1f else 0.7f),
-                            modifier = Modifier.width(42.dp)
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEndOn) 1f else 0.7f)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(50.dp)
-                                .alpha(if (isEndOn) 1f else 0.5f)
+                                .height(42.dp)
+                                .alpha(if (isEndOn) 1f else 0.55f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .border(
                                     1.dp,
@@ -1197,13 +1230,15 @@ fun RepeatsConfigDialog(
                                         endDateMillis = picked
                                     }
                                 }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
                                 text = RecurrenceRule.formatEndDate(endDateMillis),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onBackground
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1215,7 +1250,7 @@ fun RepeatsConfigDialog(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { endType = RepeatEndType.AFTER_OCCURRENCES }
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 2.dp)
                             .testTag("repeats_end_after"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1223,18 +1258,19 @@ fun RepeatsConfigDialog(
                             selected = isEndAfter,
                             onClick = { endType = RepeatEndType.AFTER_OCCURRENCES }
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "After",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEndAfter) 1f else 0.7f)
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEndAfter) 1f else 0.7f),
+                            maxLines = 1
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Box(
                             modifier = Modifier
-                                .width(66.dp)
-                                .height(50.dp)
-                                .alpha(if (isEndAfter) 1f else 0.5f)
+                                .width(52.dp)
+                                .height(42.dp)
+                                .alpha(if (isEndAfter) 1f else 0.55f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .border(
                                     1.dp,
@@ -1251,7 +1287,7 @@ fun RepeatsConfigDialog(
                                 },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.Center,
                                     fontWeight = FontWeight.Medium
@@ -1259,19 +1295,25 @@ fun RepeatsConfigDialog(
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 6.dp)
+                                    .padding(horizontal = 4.dp)
                                     .testTag("repeats_occurrences_input")
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "occurrences",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEndAfter) 1f else 0.5f)
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEndAfter) 1f else 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(24.dp))
             }
+        }
         }
     }
 }

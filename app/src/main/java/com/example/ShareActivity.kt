@@ -114,13 +114,25 @@ class ShareActivity : ComponentActivity() {
         }
 
         setContent {
+            val appSettings = remember { getSharedPreferences("app_settings", Context.MODE_PRIVATE) }
+            val uiScale = remember { appSettings.getFloat("app_ui_scale", 1.0f) }
+            val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+            val scaledDensity = remember(baseDensity, uiScale) {
+                androidx.compose.ui.unit.Density(
+                    density = baseDensity.density * uiScale,
+                    fontScale = baseDensity.fontScale
+                )
+            }
             val savedThemeMode = remember { AppThemePrefs.getThemeMode(this) }
             val savedAppTheme = remember { AppThemePrefs.getAppTheme(this) }
-            MyApplicationTheme(
-                darkTheme = resolveDarkTheme(savedThemeMode),
-                appTheme = savedAppTheme
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides scaledDensity
             ) {
-                ShareOverlayScreen(
+                MyApplicationTheme(
+                    darkTheme = resolveDarkTheme(savedThemeMode),
+                    appTheme = savedAppTheme
+                ) {
+                    ShareOverlayScreen(
                     initialImageUri = initialImageUri,
                     initialAttachmentUri = initialAttachmentUri,
                     initialText = initialTextContent,
@@ -130,6 +142,7 @@ class ShareActivity : ComponentActivity() {
                         saveSharedNoteAndNotify(title, content, category, colorIndex, isPinned, imageUri, isTaskList, webUrl, isScheduled, scheduledTime, repeatFrequency, repeatIntervalMinutes, repeatUntilTime, tags, autoTags, attachmentUri, imageUrl, imageStoragePath, isPersistentNotification, nId)
                     }
                 )
+            }
             }
         }
     }
