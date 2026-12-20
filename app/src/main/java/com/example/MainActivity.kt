@@ -154,6 +154,9 @@ class MainActivity : ComponentActivity() {
         val database = AppDatabase.getDatabase(this)
         val repository = NoteRepository(database.noteDao())
         
+        // Re-verify and restore any scheduled exact alarms on app launch
+        NotificationScheduler.rescheduleAllActiveReminders(this)
+
         // Initialize dynamic Firebase Sync Engine on app start
         SyncManager.initializeSync(this, repository)
         
@@ -206,6 +209,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        NotificationScheduler.rescheduleAllActiveReminders(this)
+    }
+
     private fun createNotificationChannel() {
         MainActivity.createNotificationChannel(this)
     }
@@ -235,6 +243,13 @@ class MainActivity : ComponentActivity() {
         fun companionPushNoteNotification(context: Context, note: Note) {
             createNotificationChannel(context)
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                companionPushNoteNotificationSuspend(context, note)
+            }
+        }
+
+        suspend fun companionPushNoteNotificationSuspend(context: Context, note: Note) {
+            createNotificationChannel(context)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val intent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                     putExtra("open_note_id", note.id)
@@ -277,6 +292,10 @@ class MainActivity : ComponentActivity() {
                     .setContentTitle(title)
                     .setContentText(displayContent)
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(if (note.isScheduled) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_MESSAGE)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setWhen(note.scheduledTime ?: System.currentTimeMillis())
+                    .setShowWhen(true)
                     .setDefaults(NotificationCompat.DEFAULT_ALL)
                     .setContentIntent(pendingIntent)
                     .setAutoCancel(!note.isPersistentNotification)
@@ -636,59 +655,12 @@ class MainActivity : ComponentActivity() {
         }
 
         fun handleNoteSchedulingOnSave(context: Context, note: com.example.data.Note, viewModel: com.example.ui.NoteViewModel) {
-            val now = System.currentTimeMillis()
-            if (note.isScheduled && note.scheduledTime != null) {
-                val freq = note.repeatFrequency?.lowercase() ?: "once"
-                val intervalMs = when (freq) {
-                    "minutes" -> (note.repeatIntervalMinutes ?: 15).coerceAtLeast(1) * 60 * 1000L
-                    "daily" -> 24 * 60 * 60 * 1000L
-                    "weekly" -> 7 * 24 * 60 * 60 * 1000L
-                    "monthly" -> 30 * 24 * 60 * 60 * 1000L
-                    else -> 0L
-                }
-
-                if (note.scheduledTime <= now) {
-                    // Immediate trigger requested
-                    MainActivity.companionPushNoteNotification(context, note)
-                    if (intervalMs > 0L) {
-                        var nextTrigger = note.scheduledTime + intervalMs
-                        while (nextTrigger <= now) {
-                            nextTrigger += intervalMs
-                        }
-                        val until = note.repeatUntilTime
-                        if (until == null || nextTrigger <= until) {
-                            val nextNote = note.copy(scheduledTime = nextTrigger, isScheduled = true)
-                            viewModel.updateNote(nextNote)
-                            NotificationScheduler.schedule(context, nextNote)
-                            val df = java.text.SimpleDateFormat("MMM dd, yyyy h:mm a", java.util.Locale.getDefault())
-                            android.widget.Toast.makeText(context, "Notification pushed! Next: ${df.format(java.util.Date(nextTrigger))}", android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            val doneNote = note.copy(isScheduled = false, scheduledTime = null)
-                            viewModel.updateNote(doneNote)
-                            NotificationScheduler.cancel(context, note.id)
-                        }
-                    } else {
-                        val doneNote = note.copy(isScheduled = false, scheduledTime = null)
-                        viewModel.updateNote(doneNote)
-                        NotificationScheduler.cancel(context, note.id)
-                        android.widget.Toast.makeText(context, "Notification pushed to shade", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    // Future schedule: do not push to notification shade yet, schedule exact alarm
-                    androidx.core.app.NotificationManagerCompat.from(context).cancel(note.id)
-                    NotificationScheduler.schedule(context, note)
-                    val df = java.text.SimpleDateFormat("MMM dd, yyyy h:mm a", java.util.Locale.getDefault())
-                    android.widget.Toast.makeText(context, "Reminder scheduled for ${df.format(java.util.Date(note.scheduledTime))}", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                NotificationScheduler.cancel(context, note.id)
-                if (note.isPersistentNotification) {
-                    MainActivity.companionPushNoteNotification(context, note)
-                    android.widget.Toast.makeText(context, "Persistent notification active in notification shade", android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    androidx.core.app.NotificationManagerCompat.from(context).cancel(note.id)
-                }
-            }
+            NotificationScheduler.scheduleFromSave(
+                context = context,
+                note = note,
+                showToasts = true,
+                onUpdateNote = { updated -> viewModel.updateNote(updated) }
+            )
         }
     }
 }
@@ -1865,83 +1837,12 @@ fun MainScreen(
                                 com.example.data.BackgroundCurationManager.startCuration(context, insertedNote.id, webUrl)
                             }
 
-                            val now = System.currentTimeMillis()
-                            var targetSchedTime = insertedNote.scheduledTime
-                            if (insertedNote.isScheduled && targetSchedTime != null) {
-                                val isImmediateMode = (targetSchedTime - now) <= 5000L
-                                val freq = insertedNote.repeatFrequency?.lowercase() ?: "once"
-                                val isRecurring = freq in listOf("minutes", "daily", "weekly", "monthly")
-
-                                if (isImmediateMode) {
-                                    MainActivity.companionPushNoteNotification(context, insertedNote)
-                                    Toast.makeText(context, "Note pushed to notifications!", Toast.LENGTH_SHORT).show()
-                                    if (isRecurring) {
-                                        val intervalMs = if (freq == "minutes") {
-                                            (insertedNote.repeatIntervalMinutes ?: 15).coerceAtLeast(1) * 60 * 1000L
-                                        } else when (freq) {
-                                            "daily" -> 24 * 60 * 60 * 1000L
-                                            "weekly" -> 7 * 24 * 60 * 60 * 1000L
-                                            "monthly" -> 30 * 24 * 60 * 60 * 1000L
-                                            else -> 0L
-                                        }
-                                        val nextTrigger = now + intervalMs
-                                        val untilTime = insertedNote.repeatUntilTime
-                                        if (untilTime == null || nextTrigger <= untilTime) {
-                                            val nextNote = insertedNote.copy(scheduledTime = nextTrigger)
-                                            viewModel.updateNote(nextNote)
-                                            NotificationScheduler.schedule(context, nextNote)
-                                            val formatted = java.text.SimpleDateFormat("MMM dd, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(nextTrigger))
-                                            Toast.makeText(context, "Next reminder scheduled for $formatted", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                } else {
-                                    if (targetSchedTime <= now) {
-                                        if (freq == "minutes") {
-                                            val intervalMs = (insertedNote.repeatIntervalMinutes ?: 15).coerceAtLeast(1) * 60 * 1000L
-                                            while (targetSchedTime != null && targetSchedTime <= now) {
-                                                targetSchedTime += intervalMs
-                                            }
-                                        } else if (freq in listOf("daily", "weekly", "monthly")) {
-                                            val interval = when (freq) {
-                                                "daily" -> 24 * 60 * 60 * 1000L
-                                                "weekly" -> 7 * 24 * 60 * 60 * 1000L
-                                                "monthly" -> 30 * 24 * 60 * 60 * 1000L
-                                                else -> 0L
-                                            }
-                                            if (interval > 0L) {
-                                                while (targetSchedTime != null && targetSchedTime <= now) {
-                                                    targetSchedTime += interval
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    val finalSchedNote = if (targetSchedTime != insertedNote.scheduledTime) {
-                                        insertedNote.copy(scheduledTime = targetSchedTime).also { viewModel.updateNote(it) }
-                                    } else {
-                                        insertedNote
-                                    }
-
-                                    if (targetSchedTime != null && targetSchedTime > now) {
-                                        androidx.core.app.NotificationManagerCompat.from(context).cancel(finalSchedNote.id)
-                                        NotificationScheduler.schedule(context, finalSchedNote)
-                                        val formatted = java.text.SimpleDateFormat("MMM dd, yyyy h:mm a", java.util.Locale.getDefault()).format(java.util.Date(targetSchedTime))
-                                        Toast.makeText(context, "Reminder scheduled for $formatted", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        if (finalSchedNote.isPersistentNotification) {
-                                            MainActivity.companionPushNoteNotification(context, finalSchedNote)
-                                        }
-                                    }
-                                }
-                            } else {
-                                NotificationScheduler.cancel(context, insertedNote.id)
-                                if (insertedNote.isPersistentNotification) {
-                                    MainActivity.companionPushNoteNotification(context, insertedNote)
-                                    Toast.makeText(context, "Persistent notification active in notification shade", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    androidx.core.app.NotificationManagerCompat.from(context).cancel(insertedNote.id)
-                                }
-                            }
+                            NotificationScheduler.scheduleFromSave(
+                                context = context,
+                                note = insertedNote,
+                                showToasts = true,
+                                onUpdateNote = { updated -> viewModel.updateNote(updated) }
+                            )
                             com.example.widget.NotesWidgetProvider.updateAllWidgets(context)
                         }
                     } else {
@@ -1972,83 +1873,12 @@ fun MainScreen(
                             com.example.data.BackgroundCurationManager.startCuration(context, updatedNote.id, webUrl)
                         }
 
-                        val now = System.currentTimeMillis()
-                        var targetSchedTime = updatedNote.scheduledTime
-                        if (updatedNote.isScheduled && targetSchedTime != null) {
-                            val isImmediateMode = (targetSchedTime - now) <= 5000L
-                            val freq = updatedNote.repeatFrequency?.lowercase() ?: "once"
-                            val isRecurring = freq in listOf("minutes", "daily", "weekly", "monthly")
-
-                            if (isImmediateMode) {
-                                MainActivity.companionPushNoteNotification(context, updatedNote)
-                                Toast.makeText(context, "Note pushed to notifications!", Toast.LENGTH_SHORT).show()
-                                if (isRecurring) {
-                                    val intervalMs = if (freq == "minutes") {
-                                        (updatedNote.repeatIntervalMinutes ?: 15).coerceAtLeast(1) * 60 * 1000L
-                                    } else when (freq) {
-                                        "daily" -> 24 * 60 * 60 * 1000L
-                                        "weekly" -> 7 * 24 * 60 * 60 * 1000L
-                                        "monthly" -> 30 * 24 * 60 * 60 * 1000L
-                                        else -> 0L
-                                    }
-                                    val nextTrigger = now + intervalMs
-                                    val untilTime = updatedNote.repeatUntilTime
-                                    if (untilTime == null || nextTrigger <= untilTime) {
-                                        val nextNote = updatedNote.copy(scheduledTime = nextTrigger)
-                                        viewModel.updateNote(nextNote)
-                                        NotificationScheduler.schedule(context, nextNote)
-                                        val formatted = java.text.SimpleDateFormat("MMM dd, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(nextTrigger))
-                                        Toast.makeText(context, "Next reminder scheduled for $formatted", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            } else {
-                                if (targetSchedTime <= now) {
-                                    if (freq == "minutes") {
-                                        val intervalMs = (updatedNote.repeatIntervalMinutes ?: 15).coerceAtLeast(1) * 60 * 1000L
-                                        while (targetSchedTime != null && targetSchedTime <= now) {
-                                            targetSchedTime += intervalMs
-                                        }
-                                    } else if (freq in listOf("daily", "weekly", "monthly")) {
-                                        val interval = when (freq) {
-                                            "daily" -> 24 * 60 * 60 * 1000L
-                                            "weekly" -> 7 * 24 * 60 * 60 * 1000L
-                                            "monthly" -> 30 * 24 * 60 * 60 * 1000L
-                                            else -> 0L
-                                        }
-                                        if (interval > 0L) {
-                                            while (targetSchedTime != null && targetSchedTime <= now) {
-                                                targetSchedTime += interval
-                                            }
-                                        }
-                                    }
-                                }
-
-                                val finalSchedNote = if (targetSchedTime != updatedNote.scheduledTime) {
-                                    updatedNote.copy(scheduledTime = targetSchedTime).also { viewModel.updateNote(it) }
-                                } else {
-                                    updatedNote
-                                }
-
-                                if (targetSchedTime != null && targetSchedTime > now) {
-                                    androidx.core.app.NotificationManagerCompat.from(context).cancel(finalSchedNote.id)
-                                    NotificationScheduler.schedule(context, finalSchedNote)
-                                    val formatted = java.text.SimpleDateFormat("MMM dd, yyyy h:mm a", java.util.Locale.getDefault()).format(java.util.Date(targetSchedTime))
-                                    Toast.makeText(context, "Reminder scheduled for $formatted", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    if (finalSchedNote.isPersistentNotification) {
-                                        MainActivity.companionPushNoteNotification(context, finalSchedNote)
-                                    }
-                                }
-                            }
-                        } else {
-                            NotificationScheduler.cancel(context, updatedNote.id)
-                            if (updatedNote.isPersistentNotification) {
-                                MainActivity.companionPushNoteNotification(context, updatedNote)
-                                Toast.makeText(context, "Persistent notification active in notification shade", Toast.LENGTH_SHORT).show()
-                            } else {
-                                androidx.core.app.NotificationManagerCompat.from(context).cancel(updatedNote.id)
-                            }
-                        }
+                        NotificationScheduler.scheduleFromSave(
+                            context = context,
+                            note = updatedNote,
+                            showToasts = true,
+                            onUpdateNote = { updated -> viewModel.updateNote(updated) }
+                        )
                         com.example.widget.NotesWidgetProvider.updateAllWidgets(context)
                     }
                     showEditorDialog = false
@@ -4592,50 +4422,17 @@ fun NoteCard(
                         }
                     }
 
-                    // Schedule tag placed below the translucent squircle so they never overlap
+                    // Google Tasks-style reminder stamps below each note (1-column list view)
                     if (note.isScheduled && note.scheduledTime != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = "Scheduled",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            val schedLabel = buildString {
-                                val df = java.text.SimpleDateFormat("MMM dd, h:mm a", java.util.Locale.getDefault())
-                                val formattedDate = df.format(java.util.Date(note.scheduledTime))
-                                val freq = note.repeatFrequency?.lowercase() ?: "once"
-                                when {
-                                    freq == "minutes" -> {
-                                        append("Upcoming: $formattedDate • Every ${note.repeatIntervalMinutes ?: 15}m")
-                                    }
-                                    freq == "daily" -> {
-                                        append("Upcoming: $formattedDate • Daily")
-                                    }
-                                    freq == "weekly" -> {
-                                        append("Upcoming: $formattedDate • Weekly")
-                                    }
-                                    freq == "monthly" -> {
-                                        append("Upcoming: $formattedDate • Monthly")
-                                    }
-                                    else -> {
-                                        append("Upcoming: $formattedDate")
-                                    }
-                                }
-                            }
-                            Text(
-                                text = schedLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        com.example.ui.ReminderStampsColumn(
+                            scheduledTime = note.scheduledTime,
+                            repeatFrequency = note.repeatFrequency,
+                            repeatIntervalMinutes = note.repeatIntervalMinutes,
+                            repeatUntilTime = note.repeatUntilTime,
+                            compact = isDensityCompact,
+                            contentColor = noteText
+                        )
                     }
                 }
             }
@@ -4905,47 +4702,17 @@ fun NoteCard(
                     }
                 }
 
-                // 4. schedule if any
+                // 4. Google Tasks-style reminder stamps below each note (2-column grid view)
                 if (note.isScheduled && note.scheduledTime != null) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Schedule,
-                            contentDescription = "Scheduled",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        val schedLabel = buildString {
-                            val df = java.text.SimpleDateFormat("MMM dd, h:mm a", java.util.Locale.getDefault())
-                            val formattedDate = df.format(java.util.Date(note.scheduledTime))
-                            when {
-                                note.repeatFrequency.equals("minutes", ignoreCase = true) -> {
-                                    append("Every ${note.repeatIntervalMinutes ?: 15}m • Upcoming: $formattedDate")
-                                }
-                                note.repeatFrequency.equals("daily", ignoreCase = true) -> {
-                                    append("Daily • Upcoming: $formattedDate")
-                                }
-                                note.repeatFrequency.equals("weekly", ignoreCase = true) -> {
-                                    append("Weekly • Upcoming: $formattedDate")
-                                }
-                                note.repeatFrequency.equals("monthly", ignoreCase = true) -> {
-                                    append("Monthly • Upcoming: $formattedDate")
-                                }
-                                else -> {
-                                    append("Upcoming: $formattedDate")
-                                }
-                            }
-                        }
-                        Text(
-                            text = schedLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                    com.example.ui.ReminderStampsColumn(
+                        scheduledTime = note.scheduledTime,
+                        repeatFrequency = note.repeatFrequency,
+                        repeatIntervalMinutes = note.repeatIntervalMinutes,
+                        repeatUntilTime = note.repeatUntilTime,
+                        compact = true,
+                        contentColor = noteText
+                    )
                 }
             }
         }
@@ -5112,10 +4879,11 @@ fun NoteEditorDialog(
     var isScheduled by remember { mutableStateOf(note?.isScheduled ?: false) }
     var scheduledTime by remember { mutableStateOf<Long?>(note?.scheduledTime) }
     var repeatFrequency by remember { mutableStateOf(note?.repeatFrequency ?: "once") }
-    var repeatIntervalMinutes by remember { mutableIntStateOf(note?.repeatIntervalMinutes ?: 15) }
+    var repeatIntervalMinutes by remember { mutableStateOf<Int?>(note?.repeatIntervalMinutes) }
     var repeatUntilTime by remember { mutableStateOf<Long?>(note?.repeatUntilTime) }
-    var showSchedulingWindow by remember { mutableStateOf(note?.isScheduled ?: false) }
-    var isImmediate by remember { mutableStateOf(note?.isScheduled == true && note?.scheduledTime != null && (note.scheduledTime!! - System.currentTimeMillis() < 60000L)) }
+    var showSchedulingWindow by remember { mutableStateOf(false) }
+    var showRepeatsDialog by remember { mutableStateOf(false) }
+    var isImmediate by remember { mutableStateOf(note?.isScheduled == true && note?.scheduledTime != null && (note.scheduledTime!! - System.currentTimeMillis() < 5_000L) && (note.scheduledTime!! >= System.currentTimeMillis() - 10_000L)) }
     var isPersistentNotification by remember { mutableStateOf(note?.isPersistentNotification ?: false) }
 
     var isTitleError by remember { mutableStateOf(false) }
@@ -5327,14 +5095,16 @@ fun NoteEditorDialog(
                                 label = "schedToggleScale"
                             )
                             IconToggleButton(
-                                checked = showSchedulingWindow,
+                                checked = showSchedulingWindow || isScheduled,
                                 onCheckedChange = {
-                                    showSchedulingWindow = it
-                                    if (!it) {
-                                        isScheduled = false
-                                        scheduledTime = null
-                                    } else {
+                                    val opening = !showSchedulingWindow
+                                    showSchedulingWindow = opening
+                                    if (opening) {
                                         isScheduled = true
+                                        if (scheduledTime == null) {
+                                            scheduledTime = com.example.ui.defaultNextHourMillis()
+                                            isImmediate = false
+                                        }
                                     }
                                 },
                                 modifier = Modifier.size(31.dp).testTag("editor_schedule_toggle")
@@ -5385,61 +5155,7 @@ fun NoteEditorDialog(
                 ) {
                     val context = LocalContext.current
 
-                    // Upcoming Schedule Banner inside Note Editor
-                    AnimatedVisibility(
-                        visible = isScheduled && scheduledTime != null,
-                        enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
-                        exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(150))
-                    ) {
-                        val activeSchedTime = scheduledTime
-                        if (activeSchedTime != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Schedule,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                val schedText = buildString {
-                                    val df = java.text.SimpleDateFormat("MMM dd, yyyy h:mm a", java.util.Locale.getDefault())
-                                    val formattedTime = df.format(java.util.Date(activeSchedTime))
-                                    when {
-                                        repeatFrequency.equals("minutes", ignoreCase = true) -> {
-                                            append("Upcoming Reminder: $formattedTime (Repeats every ${repeatIntervalMinutes}m)")
-                                        }
-                                        repeatFrequency.equals("daily", ignoreCase = true) -> {
-                                            append("Upcoming Reminder: $formattedTime (Repeats daily)")
-                                        }
-                                        repeatFrequency.equals("weekly", ignoreCase = true) -> {
-                                            append("Upcoming Reminder: $formattedTime (Repeats weekly)")
-                                        }
-                                        repeatFrequency.equals("monthly", ignoreCase = true) -> {
-                                            append("Upcoming Reminder: $formattedTime (Repeats monthly)")
-                                        }
-                                        else -> {
-                                            append("Upcoming Reminder: $formattedTime")
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = schedText,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        }
-                    }
+                    // Reminder stamps are shown below the note body (Google Tasks style)
 
                     // AI Extraction Input Area
                     AnimatedVisibility(
@@ -5542,473 +5258,46 @@ fun NoteEditorDialog(
                         }
                     }
 
-                    // Scheduling Window Section
+                    // Scheduling Window Section (Google Tasks-style configuration)
                     AnimatedVisibility(
                         visible = showSchedulingWindow,
                         enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220)),
                         exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(150))
                     ) {
-                        val showDateTimePicker = {
-                            val calendar = java.util.Calendar.getInstance()
-                            scheduledTime?.let { calendar.timeInMillis = it }
-                            android.app.DatePickerDialog(
-                                context,
-                                { _, year, month, dayOfMonth ->
-                                    calendar.set(java.util.Calendar.YEAR, year)
-                                    calendar.set(java.util.Calendar.MONTH, month)
-                                    calendar.set(java.util.Calendar.DAY_OF_MONTH, dayOfMonth)
-                                    android.app.TimePickerDialog(
-                                        context,
-                                        { _, hourOfDay, minute ->
-                                            calendar.set(java.util.Calendar.HOUR_OF_DAY, hourOfDay)
-                                            calendar.set(java.util.Calendar.MINUTE, minute)
-                                            calendar.set(java.util.Calendar.SECOND, 0)
-                                            scheduledTime = calendar.timeInMillis
-                                            isScheduled = true
-                                        },
-                                        calendar.get(java.util.Calendar.HOUR_OF_DAY),
-                                        calendar.get(java.util.Calendar.MINUTE),
-                                        true
-                                    ).show()
-                                },
-                                calendar.get(java.util.Calendar.YEAR),
-                                calendar.get(java.util.Calendar.MONTH),
-                                calendar.get(java.util.Calendar.DAY_OF_MONTH)
-                            ).show()
-                        }
-
-                        val showUntilDateTimePicker = {
-                            val calendar = java.util.Calendar.getInstance()
-                            repeatUntilTime?.let { calendar.timeInMillis = it }
-                            android.app.DatePickerDialog(
-                                context,
-                                { _, year, month, dayOfMonth ->
-                                    calendar.set(java.util.Calendar.YEAR, year)
-                                    calendar.set(java.util.Calendar.MONTH, month)
-                                    calendar.set(java.util.Calendar.DAY_OF_MONTH, dayOfMonth)
-                                    android.app.TimePickerDialog(
-                                        context,
-                                        { _, hourOfDay, minute ->
-                                            calendar.set(java.util.Calendar.HOUR_OF_DAY, hourOfDay)
-                                            calendar.set(java.util.Calendar.MINUTE, minute)
-                                            calendar.set(java.util.Calendar.SECOND, 0)
-                                            repeatUntilTime = calendar.timeInMillis
-                                        },
-                                        calendar.get(java.util.Calendar.HOUR_OF_DAY),
-                                        calendar.get(java.util.Calendar.MINUTE),
-                                        true
-                                    ).show()
-                                },
-                                calendar.get(java.util.Calendar.YEAR),
-                                calendar.get(java.util.Calendar.MONTH),
-                                calendar.get(java.util.Calendar.DAY_OF_MONTH)
-                            ).show()
-                        }
-
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                            ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.Schedule,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "Schedule",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
+                        com.example.ui.ScheduleConfigSection(
+                            scheduledTime = scheduledTime,
+                            repeatFrequency = repeatFrequency,
+                            repeatIntervalMinutes = repeatIntervalMinutes,
+                            repeatUntilTime = repeatUntilTime,
+                            isImmediate = isImmediate,
+                            isPersistentNotification = isPersistentNotification,
+                            onScheduledTimeChange = { newTime ->
+                                scheduledTime = newTime
+                                isScheduled = newTime != null
+                            },
+                            onRepeatChange = { encoded, intervalMins, untilMs ->
+                                repeatFrequency = encoded
+                                repeatIntervalMinutes = intervalMins
+                                repeatUntilTime = untilMs
+                                if (scheduledTime == null && com.example.reminder.RecurrenceRule.isRepeating(encoded)) {
+                                    scheduledTime = com.example.ui.defaultNextHourMillis()
+                                    isScheduled = true
                                 }
-
-                                // Immediate Toggle Button (Styled exactly the same as Pick Date & Time button)
-                                OutlinedButton(
-                                    onClick = {
-                                        isImmediate = !isImmediate
-                                        if (isImmediate) {
-                                            scheduledTime = System.currentTimeMillis() + 1000L
-                                            isScheduled = true
-                                            Toast.makeText(context, "Configured to push immediately on save!", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            scheduledTime = null
-                                            isScheduled = false
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().testTag("schedule_immediate_btn"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (isImmediate) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
-                                        contentColor = if (isImmediate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    border = BorderStroke(
-                                        width = 1.dp,
-                                        color = if (isImmediate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isImmediate) Icons.Default.Check else Icons.Default.FlashOn,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = if (isImmediate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Immediate Push",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (isImmediate) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            isImmediate = false
-                                            showDateTimePicker()
-                                        },
-                                        modifier = Modifier.weight(1.3f).testTag("schedule_date_time_btn"),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = if (!isImmediate && scheduledTime != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
-                                            contentColor = if (!isImmediate && scheduledTime != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        border = BorderStroke(
-                                            width = 1.dp,
-                                            color = if (!isImmediate && scheduledTime != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = if (!isImmediate && scheduledTime != null) {
-                                                java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(scheduledTime!!))
-                                            } else {
-                                                "Pick Date & Time"
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    var showRepeatDropdown by remember { mutableStateOf(false) }
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        OutlinedButton(
-                                            onClick = { showRepeatDropdown = true },
-                                            modifier = Modifier.fillMaxWidth().testTag("schedule_repeat_btn"),
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                val repeatBtnLabel = when {
-                                                    repeatFrequency.equals("minutes", ignoreCase = true) -> "Every ${repeatIntervalMinutes}m"
-                                                    repeatFrequency.equals("daily", ignoreCase = true) -> "Daily"
-                                                    repeatFrequency.equals("weekly", ignoreCase = true) -> "Weekly"
-                                                    repeatFrequency.equals("monthly", ignoreCase = true) -> "Monthly"
-                                                    else -> "Once"
-                                                }
-                                                Text(
-                                                    text = repeatBtnLabel,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Default.ArrowDropDown,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-
-                                        DropdownMenu(
-                                            expanded = showRepeatDropdown,
-                                            onDismissRequest = { showRepeatDropdown = false }
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Once") },
-                                                onClick = {
-                                                    repeatFrequency = "once"
-                                                    showRepeatDropdown = false
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Every _ minutes until _") },
-                                                onClick = {
-                                                    repeatFrequency = "minutes"
-                                                    if (repeatIntervalMinutes <= 0) repeatIntervalMinutes = 15
-                                                    showRepeatDropdown = false
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Daily") },
-                                                onClick = {
-                                                    repeatFrequency = "daily"
-                                                    showRepeatDropdown = false
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Weekly") },
-                                                onClick = {
-                                                    repeatFrequency = "weekly"
-                                                    showRepeatDropdown = false
-                                                }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Monthly") },
-                                                onClick = {
-                                                    repeatFrequency = "monthly"
-                                                    showRepeatDropdown = false
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = repeatFrequency.equals("minutes", ignoreCase = true),
-                                    enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(140))
-                                ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(
-                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .border(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = "Every",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            OutlinedTextField(
-                                                value = if (repeatIntervalMinutes > 0) repeatIntervalMinutes.toString() else "",
-                                                onValueChange = { newVal ->
-                                                    val num = newVal.filter { it.isDigit() }.toIntOrNull()
-                                                    repeatIntervalMinutes = num ?: 0
-                                                },
-                                                modifier = Modifier
-                                                    .width(76.dp)
-                                                    .testTag("repeat_interval_minutes_input"),
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                singleLine = true,
-                                                textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            Text(
-                                                text = "minutes until:",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-
-                                        OutlinedButton(
-                                            onClick = { showUntilDateTimePicker() },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("repeat_until_date_time_btn"),
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                containerColor = if (repeatUntilTime != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
-                                                contentColor = if (repeatUntilTime != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            ),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (repeatUntilTime != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Event,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = if (repeatUntilTime != null) {
-                                                    "Until " + java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(repeatUntilTime!!))
-                                                } else {
-                                                    "Set End Date & Time"
-                                                },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Notification Type",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                    )
-                                    
-                                    Row(
-                                        modifier = Modifier
-                                            .background(
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                            .padding(4.dp)
-                                    ) {
-                                        val isNormal = !isPersistentNotification
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(
-                                                    if (isNormal) MaterialTheme.colorScheme.primary else Color.Transparent
-                                                )
-                                                .clickable { isPersistentNotification = false }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                                .testTag("notification_type_normal"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Notifications,
-                                                    contentDescription = "Normal",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = if (isNormal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = "Normal",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (isNormal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    fontWeight = if (isNormal) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            }
-                                        }
-
-                                        Spacer(modifier = Modifier.width(4.dp))
-
-                                        val isPersistent = isPersistentNotification
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(
-                                                    if (isPersistent) MaterialTheme.colorScheme.primary else Color.Transparent
-                                                )
-                                                .clickable { isPersistentNotification = true }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                                .testTag("notification_type_persistent"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PushPin,
-                                                    contentDescription = "Persistent",
-                                                    modifier = Modifier.size(16.dp),
-                                                    tint = if (isPersistent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = "Persistent",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (isPersistent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    fontWeight = if (isPersistent) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (isScheduled && scheduledTime != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                                        modifier = Modifier.fillMaxWidth().testTag("schedule_card_next_trigger_banner")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.NotificationsActive,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            val nowTime = System.currentTimeMillis()
-                                            val schedMs = scheduledTime!!
-                                            val triggerLabel = if (isImmediate || (schedMs - nowTime) <= 5000L) {
-                                                "Next Trigger: Immediate Push on Save" + if (!repeatFrequency.equals("once", ignoreCase = true)) " (then repeats $repeatFrequency)" else ""
-                                            } else {
-                                                val dateStr = java.text.SimpleDateFormat("MMM dd, yyyy 'at' h:mm a", java.util.Locale.getDefault()).format(java.util.Date(schedMs))
-                                                "Next Trigger: $dateStr" + if (repeatFrequency.equals("minutes", ignoreCase = true)) " (Every ${repeatIntervalMinutes}m)" else if (!repeatFrequency.equals("once", ignoreCase = true)) " ($repeatFrequency)" else ""
-                                            }
-                                            Text(
-                                                text = triggerLabel,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                            },
+                            onImmediateChange = { isImmediate = it },
+                            onPersistentChange = { isPersistentNotification = it },
+                            onOpenRepeatsDialog = { showRepeatsDialog = true },
+                            onClearSchedule = {
+                                isScheduled = false
+                                scheduledTime = null
+                                repeatFrequency = "once"
+                                repeatIntervalMinutes = null
+                                repeatUntilTime = null
+                                isImmediate = false
+                                showSchedulingWindow = false
+                            },
+                            onDialogTextColor = onDialogText
+                        )
                     }
 
                     // Title Input
@@ -6938,7 +6227,29 @@ fun NoteEditorDialog(
                         }
                     }
 
-                    // 5. Last Edited & Scheduling Info Row below Theme Color section (Inside scrollable Column)
+                    // Google Tasks-style Next Reminder & Repeat Stamps (always visible below the note in both View & Edit modes)
+                    if (isScheduled && scheduledTime != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        com.example.ui.ReminderStampsColumn(
+                            scheduledTime = scheduledTime,
+                            repeatFrequency = repeatFrequency,
+                            repeatIntervalMinutes = repeatIntervalMinutes,
+                            repeatUntilTime = repeatUntilTime,
+                            onTimeClick = { showSchedulingWindow = true },
+                            onRepeatClick = { showRepeatsDialog = true },
+                            onClearRepeat = if (isEditMode) {
+                                {
+                                    repeatFrequency = "once"
+                                    repeatIntervalMinutes = null
+                                    repeatUntilTime = null
+                                }
+                            } else null,
+                            compact = false,
+                            contentColor = onDialogText
+                        )
+                    }
+
+                    // 5. Last Edited Info Row below Theme Color & Reminder Stamps
                     val formatter = java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault())
                     val lastEditedStr = if (note != null) {
                         "Last Edited: " + formatter.format(java.util.Date(note.timestamp))
@@ -6957,39 +6268,6 @@ fun NoteEditorDialog(
                             style = MaterialTheme.typography.labelSmall,
                             color = onDialogText.copy(alpha = 0.6f)
                         )
-                        
-                        if (isScheduled && scheduledTime != null) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                                modifier = Modifier.testTag("editor_sched_stamp_squircle")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Schedule,
-                                        contentDescription = "Scheduled Time stamp",
-                                        modifier = Modifier.size(12.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    val schedDetailLabel = if (repeatFrequency.equals("minutes", ignoreCase = true)) {
-                                        "Every ${repeatIntervalMinutes}m • " + java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.getDefault()).format(java.util.Date(scheduledTime!!))
-                                    } else {
-                                        java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.getDefault()).format(java.util.Date(scheduledTime!!))
-                                    }
-                                    Text(
-                                        text = schedDetailLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -7083,6 +6361,31 @@ fun NoteEditorDialog(
                 }
             }
         }
+    }
+
+    if (showRepeatsDialog) {
+        val currentRule = remember(repeatFrequency, repeatIntervalMinutes, repeatUntilTime, scheduledTime) {
+            com.example.reminder.RecurrenceRule.decode(
+                rawFrequency = repeatFrequency,
+                legacyIntervalMinutes = repeatIntervalMinutes,
+                legacyUntilTime = repeatUntilTime,
+                anchorTime = scheduledTime
+            )
+        }
+        com.example.ui.RepeatsConfigDialog(
+            initialRule = currentRule,
+            anchorTimeMillis = scheduledTime ?: com.example.ui.defaultNextHourMillis(),
+            onDismiss = { showRepeatsDialog = false },
+            onDone = { rule, nextTriggerMillis ->
+                repeatFrequency = rule.encode()
+                repeatIntervalMinutes = rule.legacyIntervalMinutes()
+                repeatUntilTime = rule.legacyUntilTime()
+                scheduledTime = nextTriggerMillis
+                isScheduled = true
+                isImmediate = false
+                showRepeatsDialog = false
+            }
+        )
     }
 }
 

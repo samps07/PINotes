@@ -8,7 +8,14 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
+import com.example.data.AppDatabase
 import com.example.data.Note
+import com.example.reminder.RecurrenceRule
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 object NotificationScheduler {
     private const val TAG = "NotificationScheduler"
@@ -20,6 +27,19 @@ object NotificationScheduler {
             putExtra("note_id", noteId)
             putExtra("scheduled_time", triggerTime)
         }
+    }
+
+    private fun buildShowAppIntent(context: Context, noteId: Int): PendingIntent {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_note_id", noteId)
+        }
+        return PendingIntent.getActivity(
+            context,
+            noteId + 500_000,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     fun canScheduleExactAlarms(context: Context): Boolean {
@@ -46,54 +66,36 @@ object NotificationScheduler {
     }
 
     /**
-     * Schedules a reliable alarm using setExactAndAllowWhileIdle with fallback to
-     * setAndAllowWhileIdle if exact alarm permission is unavailable.
+     * Schedules the next alarm for [note] using [RecurrenceRule] for DST- and calendar-safe
+     * calculation. Returns true if an alarm was registered with AlarmManager.
      */
     fun schedule(context: Context, note: Note): Boolean {
-        if (!note.isScheduled || note.scheduledTime == null) {
+        if (!note.isScheduled || note.scheduledTime == null || note.deletedAt != null || note.isArchived) {
             cancel(context, note.id)
             return false
         }
 
         val triggerTime = note.scheduledTime
         val now = System.currentTimeMillis()
-        val freq = note.repeatFrequency?.lowercase() ?: "once"
 
         if (triggerTime <= now) {
-            // For recurring reminders, compute next trigger
-            if (freq == "minutes") {
-                val intervalMs = (note.repeatIntervalMinutes ?: 15).coerceAtLeast(1) * 60 * 1000L
-                var nextTrigger = triggerTime
-                while (nextTrigger <= now) {
-                    nextTrigger += intervalMs
-                }
-                val untilTime = note.repeatUntilTime
-                if (untilTime != null && nextTrigger > untilTime) {
-                    cancel(context, note.id)
-                    return false
-                }
-                return scheduleAtTime(context, note.id, nextTrigger)
-            } else if (freq in listOf("daily", "weekly", "monthly")) {
-                val interval = when (freq) {
-                    "daily" -> 24 * 60 * 60 * 1000L
-                    "weekly" -> 7 * 24 * 60 * 60 * 1000L
-                    "monthly" -> 30 * 24 * 60 * 60 * 1000L
-                    else -> 0L
-                }
-                if (interval > 0L) {
-                    var nextTrigger = triggerTime
-                    while (nextTrigger <= now) {
-                        nextTrigger += interval
-                    }
-                    val untilTime = note.repeatUntilTime
-                    if (untilTime != null && nextTrigger > untilTime) {
-                        cancel(context, note.id)
-                        return false
-                    }
-                    return scheduleAtTime(context, note.id, nextTrigger)
+            val rule = RecurrenceRule.decode(
+                rawFrequency = note.repeatFrequency,
+                legacyIntervalMinutes = note.repeatIntervalMinutes,
+                legacyUntilTime = note.repeatUntilTime,
+                anchorTime = triggerTime
+            )
+            if (rule != null) {
+                val nextTrigger = RecurrenceRule.computeNextOccurrenceAfter(
+                    lastScheduledTime = triggerTime,
+                    rule = rule,
+                    nowMillis = now
+                )
+                return if (nextTrigger != null) {
+                    scheduleAtTime(context, note.id, nextTrigger)
                 } else {
                     cancel(context, note.id)
-                    return false
+                    false
                 }
             } else {
                 cancel(context, note.id)
@@ -104,8 +106,13 @@ object NotificationScheduler {
         return scheduleAtTime(context, note.id, triggerTime)
     }
 
+    /**
+     * Uses AlarmManager.setAlarmClock for exact, Doze-proof, OEM-resilient reminder delivery
+     * when exact alarms are allowed. Falls back cleanly to setExactAndAllowWhileIdle, then
+     * setAndAllowWhileIdle if restricted by the OS.
+     */
     fun scheduleAtTime(context: Context, noteId: Int, triggerTime: Long): Boolean {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
         val intent = buildAlarmIntent(context, noteId, triggerTime)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -114,30 +121,39 @@ object NotificationScheduler {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val safeTrigger = maxOf(triggerTime, System.currentTimeMillis() + 500L)
         val canExact = canScheduleExactAlarms(context)
+
         return try {
             if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerTime,
-                    pendingIntent
-                )
-                Log.d(TAG, "Successfully scheduled exact alarm for note $noteId at $triggerTime")
+                try {
+                    val showIntent = buildShowAppIntent(context, noteId)
+                    val clockInfo = AlarmManager.AlarmClockInfo(safeTrigger, showIntent)
+                    alarmManager.setAlarmClock(clockInfo, pendingIntent)
+                    Log.d(TAG, "Scheduled AlarmClock reminder for note $noteId at $safeTrigger")
+                } catch (sec: SecurityException) {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        safeTrigger,
+                        pendingIntent
+                    )
+                    Log.d(TAG, "Fallback setExactAndAllowWhileIdle for note $noteId at $safeTrigger")
+                }
             } else {
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
-                    triggerTime,
+                    safeTrigger,
                     pendingIntent
                 )
-                Log.i(TAG, "Exact alarms permission missing; scheduled inexact idle alarm for note $noteId at $triggerTime")
+                Log.i(TAG, "Exact alarm permission missing; scheduled inexact idle alarm for note $noteId at $safeTrigger")
             }
             true
         } catch (e: SecurityException) {
-            Log.w(TAG, "SecurityException on setExactAndAllowWhileIdle, falling back to setAndAllowWhileIdle: ${e.message}")
+            Log.w(TAG, "SecurityException on exact alarm, falling back to setAndAllowWhileIdle: ${e.message}")
             try {
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
-                    triggerTime,
+                    safeTrigger,
                     pendingIntent
                 )
                 true
@@ -148,6 +164,163 @@ object NotificationScheduler {
         } catch (e: Exception) {
             Log.e(TAG, "Error scheduling alarm: ${e.message}")
             false
+        }
+    }
+
+    /**
+     * Centralized save-time scheduler shared by MainActivity and ShareActivity.
+     * Handles immediate push, future exact alarm, repeating rules, end conditions,
+     * cancellation, and persistent notifications consistently.
+     */
+    fun scheduleFromSave(
+        context: Context,
+        note: Note,
+        showToasts: Boolean = true,
+        onUpdateNote: (Note) -> Unit
+    ) {
+        val now = System.currentTimeMillis()
+        val schedTime = note.scheduledTime
+        val rule = RecurrenceRule.decode(
+            rawFrequency = note.repeatFrequency,
+            legacyIntervalMinutes = note.repeatIntervalMinutes,
+            legacyUntilTime = note.repeatUntilTime,
+            anchorTime = schedTime
+        )
+
+        if (note.isScheduled && schedTime != null) {
+            val isImmediateMode = (schedTime - now) <= 5_000L && schedTime >= (now - 10_000L)
+
+            if (isImmediateMode) {
+                MainActivity.companionPushNoteNotification(context, note)
+                if (rule != null) {
+                    val advanced = RecurrenceRule.advanceNoteAfterFire(note, now)
+                    onUpdateNote(advanced)
+                    if (advanced.isScheduled && advanced.scheduledTime != null) {
+                        scheduleAtTime(context, advanced.id, advanced.scheduledTime)
+                        if (showToasts) {
+                            val stamp = RecurrenceRule.formatStampDateTime(advanced.scheduledTime)
+                            Toast.makeText(context, "Pushed! Next reminder: $stamp", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        cancel(context, note.id)
+                        if (showToasts) {
+                            Toast.makeText(context, "Reminder pushed!", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    val done = note.copy(isScheduled = false, scheduledTime = null)
+                    onUpdateNote(done)
+                    cancel(context, note.id)
+                    if (showToasts) {
+                        Toast.makeText(context, "Notification pushed to shade", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } else {
+                var targetTime: Long? = schedTime
+                if (schedTime <= now) {
+                    targetTime = if (rule != null) {
+                        RecurrenceRule.computeNextOccurrenceAfter(schedTime, rule, now)
+                    } else {
+                        null
+                    }
+                }
+
+                if (targetTime != null && targetTime > now) {
+                    val normalizedNote = if (targetTime != schedTime) {
+                        note.copy(
+                            scheduledTime = targetTime,
+                            isScheduled = true,
+                            repeatFrequency = rule?.encode() ?: note.repeatFrequency,
+                            repeatIntervalMinutes = rule?.legacyIntervalMinutes() ?: note.repeatIntervalMinutes,
+                            repeatUntilTime = rule?.legacyUntilTime() ?: note.repeatUntilTime
+                        ).also(onUpdateNote)
+                    } else {
+                        note
+                    }
+                    // Only clear existing notification if it's not a persistent pinned note
+                    if (!normalizedNote.isPersistentNotification) {
+                        NotificationManagerCompat.from(context).cancel(normalizedNote.id)
+                    }
+                    scheduleAtTime(context, normalizedNote.id, targetTime)
+                    if (showToasts) {
+                        val stamp = RecurrenceRule.formatStampDateTime(targetTime)
+                        val msg = if (canScheduleExactAlarms(context)) {
+                            "Reminder set for $stamp"
+                        } else {
+                            "Reminder set for $stamp (enable Exact Alarms for on-time alerts)"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    // Past one-time or expired recurring rule
+                    val done = note.copy(isScheduled = false, scheduledTime = null)
+                    onUpdateNote(done)
+                    cancel(context, note.id)
+                    if (note.isPersistentNotification) {
+                        MainActivity.companionPushNoteNotification(context, note)
+                    }
+                }
+            }
+        } else {
+            cancel(context, note.id)
+            if (note.isPersistentNotification) {
+                MainActivity.companionPushNoteNotification(context, note)
+                if (showToasts) {
+                    Toast.makeText(context, "Persistent notification active in shade", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                NotificationManagerCompat.from(context).cancel(note.id)
+            }
+        }
+    }
+
+    /**
+     * Re-registers all upcoming alarms from the local Room DB. Called on app launch/resume so
+     * alarms cleared by OEM task killers, updates, or permission toggles are restored.
+     */
+    fun rescheduleAllActiveReminders(context: Context) {
+        val appContext = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val db = AppDatabase.getDatabase(appContext)
+                val noteDao = db.noteDao()
+                val allNotes = noteDao.getAllNotesDirect()
+                val now = System.currentTimeMillis()
+                for (note in allNotes) {
+                    if (note.deletedAt != null || note.isArchived) continue
+                    if (note.isScheduled && note.scheduledTime != null) {
+                        if (note.scheduledTime > now) {
+                            scheduleAtTime(appContext, note.id, note.scheduledTime)
+                        } else {
+                            val rule = RecurrenceRule.decode(
+                                rawFrequency = note.repeatFrequency,
+                                legacyIntervalMinutes = note.repeatIntervalMinutes,
+                                legacyUntilTime = note.repeatUntilTime,
+                                anchorTime = note.scheduledTime
+                            )
+                            if (rule != null) {
+                                val nextTrigger = RecurrenceRule.computeNextOccurrenceAfter(
+                                    lastScheduledTime = note.scheduledTime,
+                                    rule = rule,
+                                    nowMillis = now
+                                )
+                                if (nextTrigger != null) {
+                                    val updated = note.copy(
+                                        scheduledTime = nextTrigger,
+                                        repeatFrequency = rule.encode(),
+                                        repeatIntervalMinutes = rule.legacyIntervalMinutes(),
+                                        repeatUntilTime = rule.legacyUntilTime()
+                                    )
+                                    noteDao.updateNote(updated)
+                                    scheduleAtTime(appContext, updated.id, nextTrigger)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error rescheduling active reminders: ${e.message}")
+            }
         }
     }
 

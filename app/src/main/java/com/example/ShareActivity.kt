@@ -126,8 +126,8 @@ class ShareActivity : ComponentActivity() {
                     initialText = initialTextContent,
                     initialTitle = initialTitle,
                     onDismiss = { finish() },
-                    onSave = { title, content, category, colorIndex, isPinned, imageUri, isTaskList, webUrl, isScheduled, scheduledTime, repeatFrequency, tags, autoTags, attachmentUri, imageUrl, imageStoragePath, isPersistentNotification, nId ->
-                        saveSharedNoteAndNotify(title, content, category, colorIndex, isPinned, imageUri, isTaskList, webUrl, isScheduled, scheduledTime, repeatFrequency, tags, autoTags, attachmentUri, imageUrl, imageStoragePath, isPersistentNotification, nId)
+                    onSave = { title, content, category, colorIndex, isPinned, imageUri, isTaskList, webUrl, isScheduled, scheduledTime, repeatFrequency, repeatIntervalMinutes, repeatUntilTime, tags, autoTags, attachmentUri, imageUrl, imageStoragePath, isPersistentNotification, nId ->
+                        saveSharedNoteAndNotify(title, content, category, colorIndex, isPinned, imageUri, isTaskList, webUrl, isScheduled, scheduledTime, repeatFrequency, repeatIntervalMinutes, repeatUntilTime, tags, autoTags, attachmentUri, imageUrl, imageStoragePath, isPersistentNotification, nId)
                     }
                 )
             }
@@ -146,6 +146,8 @@ class ShareActivity : ComponentActivity() {
         isScheduled: Boolean,
         scheduledTime: Long?,
         repeatFrequency: String?,
+        repeatIntervalMinutes: Int?,
+        repeatUntilTime: Long?,
         tags: String?,
         autoTags: String?,
         attachmentUri: String?,
@@ -170,6 +172,8 @@ class ShareActivity : ComponentActivity() {
                 isScheduled = isScheduled,
                 scheduledTime = scheduledTime,
                 repeatFrequency = repeatFrequency,
+                repeatIntervalMinutes = repeatIntervalMinutes,
+                repeatUntilTime = repeatUntilTime,
                 tags = tags,
                 autoTags = autoTags,
                 attachmentUri = attachmentUri,
@@ -182,26 +186,25 @@ class ShareActivity : ComponentActivity() {
             val finalNote = note.copy(id = generatedId.toInt())
 
             val repo = com.example.data.NoteRepository(noteDao)
-            com.example.sync.SyncManager.triggerSyncNow(this@ShareActivity, repo)
-
             val isMap = com.example.data.WebpageScraper.isMapUrl(webUrl)
             if (!webUrl.isNullOrEmpty() && !isMap) {
                 com.example.data.BackgroundCurationManager.startCuration(this@ShareActivity, finalNote.id, webUrl)
             }
 
-            val now = System.currentTimeMillis()
-            if (isScheduled && scheduledTime != null) {
-                if (scheduledTime > now) {
-                    androidx.core.app.NotificationManagerCompat.from(this@ShareActivity).cancel(finalNote.id)
-                    NotificationScheduler.schedule(this@ShareActivity, finalNote)
-                } else {
-                    MainActivity.companionPushNoteNotification(this@ShareActivity, finalNote)
+            NotificationScheduler.scheduleFromSave(
+                context = this@ShareActivity,
+                note = finalNote,
+                showToasts = true,
+                onUpdateNote = { updated ->
+                    lifecycleScope.launch {
+                        noteDao.updateNote(updated)
+                        com.example.sync.SyncManager.triggerSyncNow(this@ShareActivity, repo)
+                    }
                 }
-            } else if (finalNote.isPersistentNotification) {
-                MainActivity.companionPushNoteNotification(this@ShareActivity, finalNote)
-            }
+            )
+            com.example.sync.SyncManager.triggerSyncNow(this@ShareActivity, repo)
             com.example.widget.NotesWidgetProvider.updateAllWidgets(this@ShareActivity)
-            Toast.makeText(this@ShareActivity, "Note created with attachment!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@ShareActivity, "Note saved!", Toast.LENGTH_SHORT).show()
             finish()
         }
     }
@@ -214,7 +217,7 @@ fun ShareOverlayScreen(
     initialText: String,
     initialTitle: String,
     onDismiss: () -> Unit,
-    onSave: (title: String, content: String, category: String, colorIndex: Int, isPinned: Boolean, imageUri: String?, isTaskList: Boolean, webUrl: String?, isScheduled: Boolean, scheduledTime: Long?, repeatFrequency: String?, tags: String?, autoTags: String?, attachmentUri: String?, imageUrl: String?, imageStoragePath: String?, isPersistentNotification: Boolean, noteId: String) -> Unit
+    onSave: (title: String, content: String, category: String, colorIndex: Int, isPinned: Boolean, imageUri: String?, isTaskList: Boolean, webUrl: String?, isScheduled: Boolean, scheduledTime: Long?, repeatFrequency: String?, repeatIntervalMinutes: Int?, repeatUntilTime: Long?, tags: String?, autoTags: String?, attachmentUri: String?, imageUrl: String?, imageStoragePath: String?, isPersistentNotification: Boolean, noteId: String) -> Unit
 ) {
     var selectedColorIndex by remember { mutableStateOf(0) }
     val darkTheme = LocalAppDarkTheme.current
@@ -264,7 +267,7 @@ fun ShareEditorContent(
     initialText: String,
     initialTitle: String,
     onDismiss: () -> Unit,
-    onSave: (title: String, content: String, category: String, colorIndex: Int, isPinned: Boolean, imageUri: String?, isTaskList: Boolean, webUrl: String?, isScheduled: Boolean, scheduledTime: Long?, repeatFrequency: String?, tags: String?, autoTags: String?, attachmentUri: String?, imageUrl: String?, imageStoragePath: String?, isPersistentNotification: Boolean, noteId: String) -> Unit,
+    onSave: (title: String, content: String, category: String, colorIndex: Int, isPinned: Boolean, imageUri: String?, isTaskList: Boolean, webUrl: String?, isScheduled: Boolean, scheduledTime: Long?, repeatFrequency: String?, repeatIntervalMinutes: Int?, repeatUntilTime: Long?, tags: String?, autoTags: String?, attachmentUri: String?, imageUrl: String?, imageStoragePath: String?, isPersistentNotification: Boolean, noteId: String) -> Unit,
     selectedColorIndex: Int,
     onColorChange: (Int) -> Unit,
     noteId: String
@@ -343,7 +346,10 @@ fun ShareEditorContent(
     var isScheduled by remember { mutableStateOf(false) } // default false in overlay
     var scheduledTime by remember { mutableStateOf<Long?>(null) }
     var repeatFrequency by remember { mutableStateOf("once") }
+    var repeatIntervalMinutes by remember { mutableStateOf<Int?>(null) }
+    var repeatUntilTime by remember { mutableStateOf<Long?>(null) }
     var showSchedulingWindow by remember { mutableStateOf(false) } // hide by default
+    var showRepeatsDialog by remember { mutableStateOf(false) }
     var isImmediate by remember { mutableStateOf(false) }
     var isPersistentNotification by remember { mutableStateOf(false) }
 
@@ -505,16 +511,15 @@ fun ShareEditorContent(
 
                     // 3. Schedule Notification Toggle
                     IconToggleButton(
-                        checked = showSchedulingWindow,
+                        checked = showSchedulingWindow || isScheduled,
                         onCheckedChange = {
-                            showSchedulingWindow = it
-                            if (!it) {
-                                isScheduled = false
-                                scheduledTime = null
-                            } else {
+                            val opening = !showSchedulingWindow
+                            showSchedulingWindow = opening
+                            if (opening) {
                                 isScheduled = true
                                 if (scheduledTime == null) {
-                                    scheduledTime = System.currentTimeMillis() + 1000L
+                                    scheduledTime = com.example.ui.defaultNextHourMillis()
+                                    isImmediate = false
                                 }
                             }
                         },
@@ -938,282 +943,42 @@ fun ShareEditorContent(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Scheduling Window Section in ShareActivity
+            // Scheduling Window Section in ShareActivity (Google Tasks style)
             if (showSchedulingWindow) {
-                val showDateTimePicker = {
-                    val calendar = java.util.Calendar.getInstance()
-                    scheduledTime?.let { calendar.timeInMillis = it }
-                    android.app.DatePickerDialog(
-                        context,
-                        { _, year, month, dayOfMonth ->
-                            calendar.set(java.util.Calendar.YEAR, year)
-                            calendar.set(java.util.Calendar.MONTH, month)
-                            calendar.set(java.util.Calendar.DAY_OF_MONTH, dayOfMonth)
-                            android.app.TimePickerDialog(
-                                context,
-                                { _, hourOfDay, minute ->
-                                    calendar.set(java.util.Calendar.HOUR_OF_DAY, hourOfDay)
-                                    calendar.set(java.util.Calendar.MINUTE, minute)
-                                    calendar.set(java.util.Calendar.SECOND, 0)
-                                    scheduledTime = calendar.timeInMillis
-                                    isScheduled = true
-                                },
-                                calendar.get(java.util.Calendar.HOUR_OF_DAY),
-                                calendar.get(java.util.Calendar.MINUTE),
-                                true
-                            ).show()
-                        },
-                        calendar.get(java.util.Calendar.YEAR),
-                        calendar.get(java.util.Calendar.MONTH),
-                        calendar.get(java.util.Calendar.DAY_OF_MONTH)
-                    ).show()
-                }
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Schedule,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Schedule",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
+                com.example.ui.ScheduleConfigSection(
+                    scheduledTime = scheduledTime,
+                    repeatFrequency = repeatFrequency,
+                    repeatIntervalMinutes = repeatIntervalMinutes,
+                    repeatUntilTime = repeatUntilTime,
+                    isImmediate = isImmediate,
+                    isPersistentNotification = isPersistentNotification,
+                    onScheduledTimeChange = { newTime ->
+                        scheduledTime = newTime
+                        isScheduled = newTime != null
+                    },
+                    onRepeatChange = { encoded, intervalMins, untilMs ->
+                        repeatFrequency = encoded
+                        repeatIntervalMinutes = intervalMins
+                        repeatUntilTime = untilMs
+                        if (scheduledTime == null && com.example.reminder.RecurrenceRule.isRepeating(encoded)) {
+                            scheduledTime = com.example.ui.defaultNextHourMillis()
+                            isScheduled = true
                         }
-
-                        // Immediate Toggle Button (Styled exactly same as Pick Date & Time button)
-                        OutlinedButton(
-                            onClick = {
-                                isImmediate = !isImmediate
-                                if (isImmediate) {
-                                    scheduledTime = System.currentTimeMillis() + 1000L
-                                    isScheduled = true
-                                    Toast.makeText(context, "Configured to schedule immediately on save!", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    scheduledTime = null
-                                    isScheduled = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("schedule_immediate_btn"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isImmediate) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
-                                contentColor = if (isImmediate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            ),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isImmediate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (isImmediate) Icons.Default.Check else Icons.Default.FlashOn,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (isImmediate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Immediate Schedule",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isImmediate) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    isImmediate = false
-                                    showDateTimePicker()
-                                },
-                                modifier = Modifier.weight(1.3f).testTag("schedule_date_time_btn"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (!isImmediate && scheduledTime != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
-                                    contentColor = if (!isImmediate && scheduledTime != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                ),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (!isImmediate && scheduledTime != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                ),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = if (!isImmediate && scheduledTime != null) {
-                                        java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date(scheduledTime!!))
-                                    } else {
-                                        "Pick Date & Time"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            var showRepeatDropdown by remember { mutableStateOf(false) }
-                            Box(modifier = Modifier.weight(1f)) {
-                                OutlinedButton(
-                                    onClick = { showRepeatDropdown = true },
-                                    modifier = Modifier.fillMaxWidth().testTag("schedule_repeat_btn"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = repeatFrequency.replaceFirstChar { it.uppercase() },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Default.ArrowDropDown,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-
-                                DropdownMenu(
-                                    expanded = showRepeatDropdown,
-                                    onDismissRequest = { showRepeatDropdown = false }
-                                ) {
-                                    listOf("once", "daily", "weekly", "monthly").forEach { freq ->
-                                        DropdownMenuItem(
-                                            text = { Text(freq.replaceFirstChar { it.uppercase() }) },
-                                            onClick = {
-                                                repeatFrequency = freq
-                                                showRepeatDropdown = false
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Notification Type",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                            )
-                            
-                            Row(
-                                modifier = Modifier
-                                    .background(
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .padding(4.dp)
-                            ) {
-                                val isNormal = !isPersistentNotification
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (isNormal) MaterialTheme.colorScheme.primary else Color.Transparent
-                                        )
-                                        .clickable { isPersistentNotification = false }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        .testTag("notification_type_normal"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Notifications,
-                                            contentDescription = "Normal",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = if (isNormal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "Normal",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isNormal) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = if (isNormal) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.width(4.dp))
-
-                                val isPersistent = isPersistentNotification
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (isPersistent) MaterialTheme.colorScheme.primary else Color.Transparent
-                                        )
-                                        .clickable { isPersistentNotification = true }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        .testTag("notification_type_persistent"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PushPin,
-                                            contentDescription = "Persistent",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = if (isPersistent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "Persistent",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isPersistent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = if (isPersistent) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                    },
+                    onImmediateChange = { isImmediate = it },
+                    onPersistentChange = { isPersistentNotification = it },
+                    onOpenRepeatsDialog = { showRepeatsDialog = true },
+                    onClearSchedule = {
+                        isScheduled = false
+                        scheduledTime = null
+                        repeatFrequency = "once"
+                        repeatIntervalMinutes = null
+                        repeatUntilTime = null
+                        isImmediate = false
+                        showSchedulingWindow = false
+                    },
+                    onDialogTextColor = onDialogText
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -1449,7 +1214,27 @@ fun ShareEditorContent(
                 }
             }
 
-            // 5. Last Edited & Scheduling Info Row below Theme Color section (Inside scrollable column)
+            // Google Tasks-style Next Reminder & Repeat Stamps below the note
+            if (isScheduled && scheduledTime != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                com.example.ui.ReminderStampsColumn(
+                    scheduledTime = scheduledTime,
+                    repeatFrequency = repeatFrequency,
+                    repeatIntervalMinutes = repeatIntervalMinutes,
+                    repeatUntilTime = repeatUntilTime,
+                    onTimeClick = { showSchedulingWindow = true },
+                    onRepeatClick = { showRepeatsDialog = true },
+                    onClearRepeat = {
+                        repeatFrequency = "once"
+                        repeatIntervalMinutes = null
+                        repeatUntilTime = null
+                    },
+                    compact = false,
+                    contentColor = onDialogText
+                )
+            }
+
+            // 5. Created Info Row below Theme Color & Reminder Stamps
             val formatter = java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault())
             val lastEditedStr = "Created: " + formatter.format(java.util.Date())
 
@@ -1464,34 +1249,6 @@ fun ShareEditorContent(
                     style = MaterialTheme.typography.labelSmall,
                     color = onDialogText.copy(alpha = 0.6f)
                 )
-                
-                if (isScheduled && scheduledTime != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                        modifier = Modifier.testTag("editor_sched_stamp_squircle")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = "Scheduled Time stamp",
-                                modifier = Modifier.size(12.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.getDefault()).format(java.util.Date(scheduledTime!!)),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -1533,6 +1290,8 @@ fun ShareEditorContent(
                             isScheduled,
                             scheduledTime,
                             repeatFrequency,
+                            repeatIntervalMinutes,
+                            repeatUntilTime,
                             if (selectedTags.isNotEmpty()) selectedTags.joinToString("|") else null,
                             if (selectedAutoTags.isNotEmpty()) selectedAutoTags.joinToString("|") else null,
                             attachmentUri,
@@ -1552,6 +1311,31 @@ fun ShareEditorContent(
                 Text("Save & Close")
             }
         }
+    }
+
+    if (showRepeatsDialog) {
+        val currentRule = remember(repeatFrequency, repeatIntervalMinutes, repeatUntilTime, scheduledTime) {
+            com.example.reminder.RecurrenceRule.decode(
+                rawFrequency = repeatFrequency,
+                legacyIntervalMinutes = repeatIntervalMinutes,
+                legacyUntilTime = repeatUntilTime,
+                anchorTime = scheduledTime
+            )
+        }
+        com.example.ui.RepeatsConfigDialog(
+            initialRule = currentRule,
+            anchorTimeMillis = scheduledTime ?: com.example.ui.defaultNextHourMillis(),
+            onDismiss = { showRepeatsDialog = false },
+            onDone = { rule, nextTriggerMillis ->
+                repeatFrequency = rule.encode()
+                repeatIntervalMinutes = rule.legacyIntervalMinutes()
+                repeatUntilTime = rule.legacyUntilTime()
+                scheduledTime = nextTriggerMillis
+                isScheduled = true
+                isImmediate = false
+                showRepeatsDialog = false
+            }
+        )
     }
 }
 
