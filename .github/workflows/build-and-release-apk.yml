@@ -16,6 +16,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-apk-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     name: Build & Release APK
@@ -38,11 +42,20 @@ jobs:
         with:
           gradle-version: 9.3.1
 
+      - name: Restore Cached Keystore
+        id: restore_keystore
+        uses: actions/cache/restore@v4
+        with:
+          path: debug.keystore
+          key: pinotes-debug-keystore-v1
+
       - name: Prepare Environment and Keystore
+        id: keystore
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           EXPECTED_CERT_SHA256_SECRET: ${{ secrets.EXPECTED_CERT_SHA256 }}
           EXPECTED_CERT_SHA256_VAR: ${{ vars.EXPECTED_CERT_SHA256 }}
+          CACHE_HIT: ${{ steps.restore_keystore.outputs.cache-hit }}
         run: |
           set -euo pipefail
 
@@ -52,25 +65,50 @@ jobs:
             echo ".env created from .env.example"
           fi
 
-          # 2. Restore debug.keystore deterministically (never silently generate a random key)
+          # 2. Restore debug.keystore by priority:
+          #    (1) DEBUG_KEYSTORE_BASE64 secret (permanent, never expires)
+          #    (2) repo debug.keystore.base64
+          #    (3) GitHub Actions cached debug.keystore (auto-persisted across runs)
+          #    (4) generate once and save to cache so future builds stay consistent
           KEYSTORE_SOURCE=""
+          SAVE_CACHE="false"
+
           if [ -n "${SECRET_KEYSTORE_B64:-}" ]; then
             rm -f debug.keystore
             printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > debug.keystore
             KEYSTORE_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
-          elif [ -f debug.keystore ] && [ -s debug.keystore ]; then
-            KEYSTORE_SOURCE="existing debug.keystore"
           elif [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
             rm -f debug.keystore
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             KEYSTORE_SOURCE="repo debug.keystore.base64"
+          elif [ -f debug.keystore ] && [ -s debug.keystore ]; then
+            if [ "${CACHE_HIT:-}" = "true" ]; then
+              KEYSTORE_SOURCE="GitHub Actions Cache (pinotes-debug-keystore-v1)"
+            else
+              KEYSTORE_SOURCE="existing debug.keystore"
+            fi
+          else
+            echo "No secret, repo file, or cached keystore found; generating one and caching it for future runs..."
+            keytool -genkeypair -noprompt -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="newly generated (saved to GitHub Actions Cache)"
+            SAVE_CACHE="true"
           fi
 
+          if [ "$KEYSTORE_SOURCE" = "GitHub Actions Cache (pinotes-debug-keystore-v1)" ] || [ "$SAVE_CACHE" = "true" ]; then
+            echo "::warning title=Pin Signing Key Permanently::Using a cached keystore because debug.keystore.base64 is missing from the repo. Add DEBUG_KEYSTORE_BASE64 under Settings -> Secrets and variables -> Actions so the key never expires after 7+ days of inactivity."
+          fi
+
+          echo "save_cache=$SAVE_CACHE" >> $GITHUB_OUTPUT
+
           if [ ! -s debug.keystore ]; then
-            echo "ERROR: No valid signing keystore found!"
-            echo "To keep updates installable without uninstalling, either:"
-            echo "  1) Commit debug.keystore.base64 to the repository root, OR"
-            echo "  2) Add the DEBUG_KEYSTORE_BASE64 secret in Settings -> Secrets and variables -> Actions."
+            echo "ERROR: debug.keystore is empty after restoring from $KEYSTORE_SOURCE!"
             exit 1
           fi
 
@@ -125,6 +163,20 @@ jobs:
           echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
           echo "RELEASE_TITLE=$RELEASE_TITLE" >> $GITHUB_ENV
           echo "Release configured -> App ID: $APP_ID, Tag: $RELEASE_TAG, Title: $RELEASE_TITLE, versionCode: $BUILD_NUM"
+
+          {
+            echo "### Android APK Signing Summary"
+            echo "- **Source**: $KEYSTORE_SOURCE"
+            echo "- **SHA-256**: \`$CERT_SHA256\`"
+            echo "- **Version / versionCode**: \`v$APP_VERSION\` (\`$BUILD_NUM\`)"
+          } >> $GITHUB_STEP_SUMMARY
+
+      - name: Save Debug Keystore to Cache
+        if: steps.keystore.outputs.save_cache == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: debug.keystore
+          key: pinotes-debug-keystore-v1
 
       - name: Build Debug APK
         env:
