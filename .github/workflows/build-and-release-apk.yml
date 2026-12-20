@@ -39,81 +39,129 @@ jobs:
           gradle-version: 9.3.1
 
       - name: Prepare Environment and Keystore
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          EXPECTED_CERT_SHA256_SECRET: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          EXPECTED_CERT_SHA256_VAR: ${{ vars.EXPECTED_CERT_SHA256 }}
         run: |
+          set -euo pipefail
+
           # 1. Ensure .env exists so secrets plugin does not fail
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
             echo ".env created from .env.example"
           fi
 
-          # 2. Decode debug.keystore from base64 if present in repo
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            (base64 --decode debug.keystore.base64 > debug.keystore || base64 -d debug.keystore.base64 > debug.keystore) 2>/dev/null || true
-            if [ -s debug.keystore ]; then
-              echo "debug.keystore restored from debug.keystore.base64"
-            fi
+          # 2. Restore debug.keystore deterministically (never silently generate a random key)
+          KEYSTORE_SOURCE=""
+          if [ -n "${SECRET_KEYSTORE_B64:-}" ]; then
+            rm -f debug.keystore
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+          elif [ -f debug.keystore ] && [ -s debug.keystore ]; then
+            KEYSTORE_SOURCE="existing debug.keystore"
+          elif [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+            rm -f debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+            KEYSTORE_SOURCE="repo debug.keystore.base64"
           fi
 
-          # 3. If debug.keystore is still missing or empty, generate a valid debug keystore
-          if [ ! -f debug.keystore ] || [ ! -s debug.keystore ]; then
-            echo "Generating debug.keystore using keytool..."
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-          # 4. Verify debug.keystore exists and is valid
-          if [ -s debug.keystore ]; then
-            echo "SUCCESS: debug.keystore verified ($(wc -c < debug.keystore) bytes)"
-          else
-            echo "ERROR: debug.keystore could not be verified!"
+          if [ ! -s debug.keystore ]; then
+            echo "ERROR: No valid signing keystore found!"
+            echo "To keep updates installable without uninstalling, either:"
+            echo "  1) Commit debug.keystore.base64 to the repository root, OR"
+            echo "  2) Add the DEBUG_KEYSTORE_BASE64 secret in Settings -> Secrets and variables -> Actions."
             exit 1
           fi
 
-          # 5. Extract App Version for release tagging
+          # 3. Validate the keystore and read its SHA-256 certificate fingerprint
+          if ! KEYTOOL_OUT=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1); then
+            echo "ERROR: debug.keystore restored from $KEYSTORE_SOURCE is invalid or corrupted!"
+            echo "$KEYTOOL_OUT"
+            exit 1
+          fi
+
+          CERT_SHA256=$(printf '%s\n' "$KEYTOOL_OUT" | grep -oP 'SHA256:\s*\K[0-9A-Fa-f:]+' | head -n 1 | tr '[:lower:]' '[:upper:]')
+          if [ -z "$CERT_SHA256" ]; then
+            echo "ERROR: Could not extract SHA-256 fingerprint from debug.keystore!"
+            exit 1
+          fi
+
+          # 4. Enforce optional pinned certificate fingerprint if configured
+          EXPECTED_SHA="${EXPECTED_CERT_SHA256_SECRET:-${EXPECTED_CERT_SHA256_VAR:-}}"
+          if [ -n "$EXPECTED_SHA" ]; then
+            NORM_ACTUAL=$(printf '%s' "$CERT_SHA256" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+            NORM_EXPECTED=$(printf '%s' "$EXPECTED_SHA" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+            if [ "$NORM_ACTUAL" != "$NORM_EXPECTED" ]; then
+              echo "ERROR: Signing certificate mismatch! Aborting release to avoid 'conflicting package' errors."
+              echo "  Expected SHA-256: $EXPECTED_SHA"
+              echo "  Actual SHA-256:   $CERT_SHA256"
+              echo "  Source:           $KEYSTORE_SOURCE"
+              exit 1
+            fi
+            echo "SUCCESS: Signing certificate matches EXPECTED_CERT_SHA256"
+          fi
+
+          echo "SUCCESS: debug.keystore verified from $KEYSTORE_SOURCE ($(wc -c < debug.keystore) bytes)"
+          echo "Signing SHA-256: $CERT_SHA256"
+
+          # 5. Extract App Version and Application ID for release tagging
           APP_VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "1.0")
+          APP_ID=$(grep -oP 'applicationId\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "unknown")
           BUILD_NUM="${{ github.run_number }}"
-          
+
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             RELEASE_TAG="${GITHUB_REF#refs/tags/}"
           else
             RELEASE_TAG="PINotes-v${APP_VERSION}.${BUILD_NUM}"
           fi
-          
+
           RELEASE_TITLE="PINotes v${APP_VERSION} (Build #${BUILD_NUM})"
-          
+
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
+          echo "APP_ID=$APP_ID" >> $GITHUB_ENV
+          echo "KEYSTORE_SOURCE=$KEYSTORE_SOURCE" >> $GITHUB_ENV
+          echo "CERT_SHA256=$CERT_SHA256" >> $GITHUB_ENV
           echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
           echo "RELEASE_TITLE=$RELEASE_TITLE" >> $GITHUB_ENV
-          echo "Release configured -> Tag: $RELEASE_TAG, Title: $RELEASE_TITLE"
+          echo "Release configured -> App ID: $APP_ID, Tag: $RELEASE_TAG, Title: $RELEASE_TITLE, versionCode: $BUILD_NUM"
 
       - name: Build Debug APK
         env:
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
         run: gradle :app:assembleDebug
 
-      - name: Prepare APK for Release
+      - name: Verify APK Signature & Prepare Release
         run: |
+          set -euo pipefail
           APK_DIR="app/build/outputs/apk/debug"
           ORIGINAL_APK="$APK_DIR/app-debug.apk"
           VERSIONED_APK="$APK_DIR/PINotes-v${{ env.APP_VERSION }}.apk"
           BUILD_APK="$APK_DIR/PINotes-v${{ env.APP_VERSION }}-build${{ github.run_number }}.apk"
 
-          if [ -f "$ORIGINAL_APK" ]; then
-            cp "$ORIGINAL_APK" "$VERSIONED_APK"
-            cp "$ORIGINAL_APK" "$BUILD_APK"
-            echo "APKs prepared for release:"
-            ls -la "$APK_DIR"/*.apk
-          else
+          if [ ! -f "$ORIGINAL_APK" ]; then
             echo "Error: $ORIGINAL_APK not found!"
             ls -la "$APK_DIR"
             exit 1
           fi
+
+          APKSIGNER_BIN=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER_BIN" ] && [ -x "$APKSIGNER_BIN" ]; then
+            echo "Verifying APK signature with $APKSIGNER_BIN..."
+            VERIFY_OUT=$("$APKSIGNER_BIN" verify --print-certs "$ORIGINAL_APK")
+            echo "$VERIFY_OUT"
+            APK_SHA_HEX=$(printf '%s\n' "$VERIFY_OUT" | grep -oP 'SHA-256 digest:\s*\K[0-9a-fA-F]+' | head -n 1 | tr '[:lower:]' '[:upper:]' || true)
+            NORM_KEY_SHA=$(printf '%s' "${{ env.CERT_SHA256 }}" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+            if [ -n "$APK_SHA_HEX" ] && [ "$APK_SHA_HEX" != "$NORM_KEY_SHA" ]; then
+              echo "ERROR: Built APK certificate ($APK_SHA_HEX) does not match debug.keystore ($NORM_KEY_SHA)!"
+              exit 1
+            fi
+          fi
+
+          cp "$ORIGINAL_APK" "$VERSIONED_APK"
+          cp "$ORIGINAL_APK" "$BUILD_APK"
+          echo "APKs prepared for release:"
+          ls -la "$APK_DIR"/*.apk
 
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
@@ -131,12 +179,15 @@ jobs:
           name: ${{ env.RELEASE_TITLE }}
           body: |
             ### 📌 PINotes Automated APK Release
-            
+
             - **App Version**: `v${{ env.APP_VERSION }}`
-            - **Build**: `#${{ github.run_number }}`
+            - **Build / versionCode**: `#${{ github.run_number }}`
+            - **Package ID**: `${{ env.APP_ID }}`
+            - **Signing Source**: `${{ env.KEYSTORE_SOURCE }}`
+            - **Signing SHA-256**: `${{ env.CERT_SHA256 }}`
             - **Commit**: `${{ github.sha }}`
             - **Branch/Tag**: `${{ github.ref_name }}`
-            
+
             #### 📱 Direct Installation:
             Download **`PINotes-v${{ env.APP_VERSION }}.apk`** below directly onto your Android device to install or update PINotes.
           draft: false

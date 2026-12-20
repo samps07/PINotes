@@ -40,6 +40,13 @@ To sign in from your GitHub Pages website:
 ## 3. Android APK Releases
 
 Every time Android code changes are pushed to `main` or `master`:
-1. GitHub Actions compiles `:app:assembleDebug` using Java 21 + Gradle 9.3.1.
-2. Tags the release as **`PINotes-v<version_number>.<build_number>`**.
-3. Attaches **`PINotes-v<version_number>.apk`** directly under the repository's **Releases** tab for direct download and installation on Android devices.
+1. GitHub Actions restores the signing keystore (`DEBUG_KEYSTORE_BASE64` secret first, otherwise `debug.keystore.base64` from the repo), validates its certificate fingerprint, and fails instead of generating a random key.
+2. Compiles `:app:assembleDebug` using Java 21 + Gradle 9.3.1, with `versionCode` matching `github.run_number` so every build installs cleanly over the previous one.
+3. Verifies the built APK signature with `apksigner` and publishes **`PINotes-v<version_number>.apk`** with its **Signing SHA-256** under the repository's **Releases** tab.
+
+### Prevent "Conflicting Package" Errors Permanently (Recommended One-Time Setup)
+If you want updates to stay installable in-place forever—even after major updates or re-exports—pin the signing key in GitHub Secrets once:
+1. Open your GitHub repo → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**.
+2. Name: `DEBUG_KEYSTORE_BASE64`, Value: paste the contents of `debug.keystore.base64` from this repository.
+3. *(Optional)* Add a Variable or Secret named `EXPECTED_CERT_SHA256` with the **Signing SHA-256** shown in your GitHub Release notes to abort any build that accidentally uses a different key.
+4. *(If your currently installed app was signed with an older random CI key)* uninstall it once, then install the new GitHub Release APK—every future update will install right over it without uninstalling.

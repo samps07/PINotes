@@ -815,7 +815,7 @@ fun ShareEditorContent(
                                 if (file.exists()) {
                                     val pathUri = androidx.core.content.FileProvider.getUriForFile(
                                         context,
-                                        "com.example.fileprovider",
+                                        "${context.packageName}.fileprovider",
                                         file
                                     )
                                     val mime = MainActivity.getMimeTypeForFile(file)

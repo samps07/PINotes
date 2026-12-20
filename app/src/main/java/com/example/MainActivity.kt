@@ -455,7 +455,7 @@ class MainActivity : ComponentActivity() {
                         if (file.exists()) {
                             val contentUri = androidx.core.content.FileProvider.getUriForFile(
                                 context,
-                                "com.example.fileprovider",
+                                "${context.packageName}.fileprovider",
                                 file
                             )
                             val mimeType = getMimeTypeForFile(file)
@@ -5739,7 +5739,7 @@ fun NoteEditorDialog(
                                                 if (downloadedFile != null && downloadedFile.exists()) {
                                                     val pathUri = androidx.core.content.FileProvider.getUriForFile(
                                                         context,
-                                                        "com.example.fileprovider",
+                                                        "${context.packageName}.fileprovider",
                                                         downloadedFile
                                                     )
                                                     val mime = if (downloadedFile.name.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "*/*"
@@ -5760,7 +5760,7 @@ fun NoteEditorDialog(
                                             if (file.exists()) {
                                                 val pathUri = androidx.core.content.FileProvider.getUriForFile(
                                                     context,
-                                                    "com.example.fileprovider",
+                                                    "${context.packageName}.fileprovider",
                                                     file
                                                 )
                                                 val mime = if (file.name.endsWith(".pdf", ignoreCase = true)) "application/pdf" else "*/*"
