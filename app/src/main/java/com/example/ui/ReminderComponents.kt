@@ -125,19 +125,19 @@ fun ReminderStampsColumn(
         )
     }
 
-    val iconSize = if (compact) 14.dp else 20.dp
-    val iconTint = contentColor.copy(alpha = 0.72f)
-    val borderColor = contentColor.copy(alpha = 0.34f)
-    val textColor = contentColor.copy(alpha = 0.90f)
-    val verticalSpacing = if (compact) 4.dp else 8.dp
-    val horizontalGap = if (compact) 6.dp else 12.dp
-    val pillPaddingH = if (compact) 8.dp else 12.dp
-    val pillPaddingV = if (compact) 3.dp else 7.dp
-    val pillShape = RoundedCornerShape(if (compact) 7.dp else 8.dp)
+    val iconSize = if (compact) 13.dp else 16.dp
+    val iconTint = contentColor.copy(alpha = 0.68f)
+    val borderColor = contentColor.copy(alpha = 0.28f)
+    val textColor = contentColor.copy(alpha = 0.88f)
+    val verticalSpacing = if (compact) 4.dp else 6.dp
+    val horizontalGap = if (compact) 5.dp else 8.dp
+    val pillPaddingH = if (compact) 7.dp else 10.dp
+    val pillPaddingV = if (compact) 2.5.dp else 4.dp
+    val pillShape = RoundedCornerShape(if (compact) 6.dp else 8.dp)
     val textStyle = if (compact) {
-        MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium)
     } else {
-        MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+        MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
     }
 
     Column(
@@ -598,11 +598,10 @@ fun ScheduleConfigSection(
                 )
             }
 
-            // Notification Type (Normal / Persistent)
-            Row(
+            // Notification Type (Normal / Persistent) — stacked full-width so both options fit cleanly at any UI scale
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "Notification Type",
@@ -611,12 +610,14 @@ fun ScheduleConfigSection(
                 )
                 Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .background(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(10.dp)
                         )
                         .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     val isNormal = !isPersistentNotification
                     NotificationTypePill(
@@ -624,14 +625,16 @@ fun ScheduleConfigSection(
                         icon = Icons.Default.Notifications,
                         selected = isNormal,
                         onClick = { onPersistentChange(false) },
-                        testTag = "notification_type_normal"
+                        testTag = "notification_type_normal",
+                        modifier = Modifier.weight(1f)
                     )
                     NotificationTypePill(
                         label = "Persistent",
                         icon = Icons.Default.PushPin,
                         selected = isPersistentNotification,
                         onClick = { onPersistentChange(true) },
-                        testTag = "notification_type_persistent"
+                        testTag = "notification_type_persistent",
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -645,7 +648,8 @@ private fun NotificationTypePill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
@@ -658,21 +662,25 @@ private fun NotificationTypePill(
         label = "notifTypePillFg"
     )
     Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
             .testTag(testTag),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(14.dp), tint = fg)
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = fg,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

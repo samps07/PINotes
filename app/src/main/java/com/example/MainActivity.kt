@@ -4430,7 +4430,7 @@ fun NoteCard(
                             repeatFrequency = note.repeatFrequency,
                             repeatIntervalMinutes = note.repeatIntervalMinutes,
                             repeatUntilTime = note.repeatUntilTime,
-                            compact = isDensityCompact,
+                            compact = true,
                             contentColor = noteText
                         )
                     }
