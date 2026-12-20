@@ -101,6 +101,7 @@ import com.example.reminder.MonthlyMode
 import com.example.reminder.RecurrenceRule
 import com.example.reminder.RepeatEndType
 import com.example.reminder.RepeatUnit
+import com.example.ui.theme.LocalAppDarkTheme
 import java.util.Calendar
 
 /**
@@ -309,6 +310,12 @@ fun ScheduleConfigSection(
     onDialogTextColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     val context = LocalContext.current
+    val isDark = LocalAppDarkTheme.current
+    val pickerTheme = if (isDark) {
+        android.R.style.Theme_DeviceDefault_Dialog_Alert
+    } else {
+        android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+    }
     val exactAlarmAllowed = remember(scheduledTime) { NotificationScheduler.canScheduleExactAlarms(context) }
 
     val decodedRule = remember(repeatFrequency, repeatIntervalMinutes, repeatUntilTime, scheduledTime) {
@@ -325,12 +332,14 @@ fun ScheduleConfigSection(
         val calendar = Calendar.getInstance().apply { timeInMillis = baseMillis }
         DatePickerDialog(
             context,
+            pickerTheme,
             { _, year, month, dayOfMonth ->
                 calendar.set(Calendar.YEAR, year)
                 calendar.set(Calendar.MONTH, month)
                 calendar.set(Calendar.DAY_OF_MONTH, dayOfMonth)
                 TimePickerDialog(
                     context,
+                    pickerTheme,
                     { _, hourOfDay, minute ->
                         calendar.set(Calendar.HOUR_OF_DAY, hourOfDay)
                         calendar.set(Calendar.MINUTE, minute)
@@ -706,6 +715,12 @@ fun RepeatsConfigDialog(
     onDone: (rule: RecurrenceRule, nextTriggerMillis: Long) -> Unit
 ) {
     val context = LocalContext.current
+    val isDark = LocalAppDarkTheme.current
+    val pickerTheme = if (isDark) {
+        android.R.style.Theme_DeviceDefault_Dialog_Alert
+    } else {
+        android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+    }
     val baseStart = remember(initialRule, anchorTimeMillis) {
         initialRule?.startDateMillis ?: anchorTimeMillis ?: defaultNextHourMillis()
     }
@@ -1075,6 +1090,7 @@ fun RepeatsConfigDialog(
                             .clickable {
                                 TimePickerDialog(
                                     context,
+                                    pickerTheme,
                                     { _, h, m ->
                                         hourOfDay = h
                                         minuteOfHour = m
@@ -1130,7 +1146,7 @@ fun RepeatsConfigDialog(
                                 RoundedCornerShape(8.dp)
                             )
                             .clickable {
-                                showDatePicker(context, startDateMillis) { pickedMillis ->
+                                showDatePicker(context, startDateMillis, pickerTheme) { pickedMillis ->
                                     startDateMillis = pickedMillis
                                 }
                             }
@@ -1194,7 +1210,7 @@ fun RepeatsConfigDialog(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 endType = RepeatEndType.ON_DATE
-                                showDatePicker(context, endDateMillis) { picked ->
+                                showDatePicker(context, endDateMillis, pickerTheme) { picked ->
                                     endDateMillis = picked
                                 }
                             }
@@ -1226,7 +1242,7 @@ fun RepeatsConfigDialog(
                                 )
                                 .clickable {
                                     endType = RepeatEndType.ON_DATE
-                                    showDatePicker(context, endDateMillis) { picked ->
+                                    showDatePicker(context, endDateMillis, pickerTheme) { picked ->
                                         endDateMillis = picked
                                     }
                                 }
@@ -1321,11 +1337,13 @@ fun RepeatsConfigDialog(
 private fun showDatePicker(
     context: Context,
     initialMillis: Long,
+    themeResId: Int,
     onPicked: (Long) -> Unit
 ) {
     val cal = Calendar.getInstance().apply { timeInMillis = initialMillis }
     DatePickerDialog(
         context,
+        themeResId,
         { _, year, month, dayOfMonth ->
             cal.set(Calendar.YEAR, year)
             cal.set(Calendar.MONTH, month)

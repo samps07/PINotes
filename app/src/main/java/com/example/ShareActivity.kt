@@ -12,10 +12,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -204,17 +212,18 @@ class ShareActivity : ComponentActivity() {
                 com.example.data.BackgroundCurationManager.startCuration(this@ShareActivity, finalNote.id, webUrl)
             }
 
+            var updatedNoteFromSchedule: Note? = null
             NotificationScheduler.scheduleFromSave(
                 context = this@ShareActivity,
                 note = finalNote,
                 showToasts = true,
                 onUpdateNote = { updated ->
-                    lifecycleScope.launch {
-                        noteDao.updateNote(updated)
-                        com.example.sync.SyncManager.triggerSyncNow(this@ShareActivity, repo)
-                    }
+                    updatedNoteFromSchedule = updated
                 }
             )
+            if (updatedNoteFromSchedule != null) {
+                noteDao.updateNote(updatedNoteFromSchedule!!)
+            }
             com.example.sync.SyncManager.triggerSyncNow(this@ShareActivity, repo)
             com.example.widget.NotesWidgetProvider.updateAllWidgets(this@ShareActivity)
             Toast.makeText(this@ShareActivity, "Note saved!", Toast.LENGTH_SHORT).show()
@@ -245,15 +254,26 @@ fun ShareOverlayScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable { onDismiss() }, // Sapping outside dismisses
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                onClick = { onDismiss() }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        // Prevent click events nested in the card from triggering background click
+        // Consume clicks inside the floating card so stray taps never dismiss the share window
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 600.dp)
-                .clickable(enabled = false) {},
+                .padding(vertical = 12.dp)
+                .heightIn(max = 640.dp)
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = {}
+                ),
             shape = RoundedCornerShape(24.dp),
             color = dialogBg,
             tonalElevation = 6.dp
@@ -391,6 +411,7 @@ fun ShareEditorContent(
         label = "shareDialogText"
     )
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
 
     // Automatically detect shared URL and pre-trigger extraction
     LaunchedEffect(initialText) {
@@ -534,14 +555,15 @@ fun ShareEditorContent(
                                     scheduledTime = com.example.ui.defaultNextHourMillis()
                                     isImmediate = false
                                 }
+                                scope.launch { scrollState.animateScrollTo(0) }
                             }
                         },
                         modifier = Modifier.size(34.dp).testTag("share_schedule_switch")
                     ) {
                         Icon(
-                            imageVector = if (showSchedulingWindow) Icons.Default.Schedule else Icons.Outlined.Schedule,
+                            imageVector = if (showSchedulingWindow || isScheduled) Icons.Default.Schedule else Icons.Outlined.Schedule,
                             contentDescription = "Schedule Notification",
-                            tint = if (showSchedulingWindow) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.4f),
+                            tint = if (showSchedulingWindow || isScheduled) MaterialTheme.colorScheme.primary else onDialogText.copy(alpha = 0.4f),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -569,9 +591,54 @@ fun ShareEditorContent(
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .fillMaxWidth()
         ) {
+            // Scheduling Window Section right at the top (matches NoteEditorDialog so it opens immediately in view)
+            AnimatedVisibility(
+                visible = showSchedulingWindow,
+                enter = expandVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220)),
+                exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium)) + fadeOut(tween(150))
+            ) {
+                Column {
+                    com.example.ui.ScheduleConfigSection(
+                        scheduledTime = scheduledTime,
+                        repeatFrequency = repeatFrequency,
+                        repeatIntervalMinutes = repeatIntervalMinutes,
+                        repeatUntilTime = repeatUntilTime,
+                        isImmediate = isImmediate,
+                        isPersistentNotification = isPersistentNotification,
+                        onScheduledTimeChange = { newTime ->
+                            scheduledTime = newTime
+                            isScheduled = newTime != null
+                        },
+                        onRepeatChange = { encoded, intervalMins, untilMs ->
+                            repeatFrequency = encoded
+                            repeatIntervalMinutes = intervalMins
+                            repeatUntilTime = untilMs
+                            if (scheduledTime == null && com.example.reminder.RecurrenceRule.isRepeating(encoded)) {
+                                scheduledTime = com.example.ui.defaultNextHourMillis()
+                                isScheduled = true
+                            }
+                        },
+                        onImmediateChange = { isImmediate = it },
+                        onPersistentChange = { isPersistentNotification = it },
+                        onOpenRepeatsDialog = { showRepeatsDialog = true },
+                        onClearSchedule = {
+                            isScheduled = false
+                            scheduledTime = null
+                            repeatFrequency = "once"
+                            repeatIntervalMinutes = null
+                            repeatUntilTime = null
+                            isImmediate = false
+                            showSchedulingWindow = false
+                        },
+                        onDialogTextColor = onDialogText
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+
             // Source Link Field (Visible if we have a web URL, or if AI Mode is Enabled)
             if (isAiEnabled || websiteUrl.isNotEmpty()) {
                 OutlinedTextField(
@@ -956,45 +1023,7 @@ fun ShareEditorContent(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            // Scheduling Window Section in ShareActivity (Google Tasks style)
-            if (showSchedulingWindow) {
-                com.example.ui.ScheduleConfigSection(
-                    scheduledTime = scheduledTime,
-                    repeatFrequency = repeatFrequency,
-                    repeatIntervalMinutes = repeatIntervalMinutes,
-                    repeatUntilTime = repeatUntilTime,
-                    isImmediate = isImmediate,
-                    isPersistentNotification = isPersistentNotification,
-                    onScheduledTimeChange = { newTime ->
-                        scheduledTime = newTime
-                        isScheduled = newTime != null
-                    },
-                    onRepeatChange = { encoded, intervalMins, untilMs ->
-                        repeatFrequency = encoded
-                        repeatIntervalMinutes = intervalMins
-                        repeatUntilTime = untilMs
-                        if (scheduledTime == null && com.example.reminder.RecurrenceRule.isRepeating(encoded)) {
-                            scheduledTime = com.example.ui.defaultNextHourMillis()
-                            isScheduled = true
-                        }
-                    },
-                    onImmediateChange = { isImmediate = it },
-                    onPersistentChange = { isPersistentNotification = it },
-                    onOpenRepeatsDialog = { showRepeatsDialog = true },
-                    onClearSchedule = {
-                        isScheduled = false
-                        scheduledTime = null
-                        repeatFrequency = "once"
-                        repeatIntervalMinutes = null
-                        repeatUntilTime = null
-                        isImmediate = false
-                        showSchedulingWindow = false
-                    },
-                    onDialogTextColor = onDialogText
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Category choice
             Text(
@@ -1235,7 +1264,10 @@ fun ShareEditorContent(
                     repeatFrequency = repeatFrequency,
                     repeatIntervalMinutes = repeatIntervalMinutes,
                     repeatUntilTime = repeatUntilTime,
-                    onTimeClick = { showSchedulingWindow = true },
+                    onTimeClick = {
+                        showSchedulingWindow = true
+                        scope.launch { scrollState.animateScrollTo(0) }
+                    },
                     onRepeatClick = { showRepeatsDialog = true },
                     onClearRepeat = {
                         repeatFrequency = "once"
