@@ -24,6 +24,27 @@ android {
     buildConfigField("String", "APP_RELEASE_LABEL", "\"PINotes v1.2.0 (Build #$appBuildNumber)\"")
     buildConfigField("String", "APP_RELEASE_TAG", "\"PINotes-v1.2.0.$appBuildNumber\"")
 
+    fun optBuildProp(vararg names: String): String {
+      for (n in names) {
+        val envVal = System.getenv(n)?.trim()
+        if (!envVal.isNullOrEmpty()) return envVal
+        val propVal = project.findProperty(n)?.toString()?.trim()
+        if (!propVal.isNullOrEmpty()) return propVal
+      }
+      return ""
+    }
+    fun escapeBuildConfigStr(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    buildConfigField("String", "REGISTRY_FIREBASE_API_KEY", "\"${escapeBuildConfigStr(optBuildProp("REGISTRY_FIREBASE_API_KEY", "VITE_REGISTRY_FIREBASE_API_KEY"))}\"")
+    buildConfigField("String", "REGISTRY_FIREBASE_APP_ID", "\"${escapeBuildConfigStr(optBuildProp("REGISTRY_FIREBASE_APP_ID", "VITE_REGISTRY_FIREBASE_APP_ID"))}\"")
+    buildConfigField("String", "REGISTRY_FIREBASE_PROJECT_ID", "\"${escapeBuildConfigStr(optBuildProp("REGISTRY_FIREBASE_PROJECT_ID", "VITE_REGISTRY_FIREBASE_PROJECT_ID"))}\"")
+    buildConfigField("String", "REGISTRY_FIREBASE_STORAGE_BUCKET", "\"${escapeBuildConfigStr(optBuildProp("REGISTRY_FIREBASE_STORAGE_BUCKET", "VITE_REGISTRY_FIREBASE_STORAGE_BUCKET"))}\"")
+
+    buildConfigField("String", "DEFAULT_FIREBASE_API_KEY", "\"${escapeBuildConfigStr(optBuildProp("DEFAULT_FIREBASE_API_KEY", "VITE_FIREBASE_API_KEY"))}\"")
+    buildConfigField("String", "DEFAULT_FIREBASE_APP_ID", "\"${escapeBuildConfigStr(optBuildProp("DEFAULT_FIREBASE_APP_ID", "VITE_FIREBASE_APP_ID"))}\"")
+    buildConfigField("String", "DEFAULT_FIREBASE_PROJECT_ID", "\"${escapeBuildConfigStr(optBuildProp("DEFAULT_FIREBASE_PROJECT_ID", "VITE_FIREBASE_PROJECT_ID"))}\"")
+    buildConfigField("String", "DEFAULT_FIREBASE_STORAGE_BUCKET", "\"${escapeBuildConfigStr(optBuildProp("DEFAULT_FIREBASE_STORAGE_BUCKET", "VITE_FIREBASE_STORAGE_BUCKET"))}\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

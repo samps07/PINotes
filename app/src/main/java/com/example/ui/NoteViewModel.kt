@@ -293,25 +293,32 @@ class NoteViewModel(val repository: NoteRepository, private val context: Context
 
     fun archiveNote(note: Note) {
         viewModelScope.launch {
-            repository.update(note.copy(isArchived = true, isPinned = false, updatedAt = System.currentTimeMillis()))
-            SyncManager.triggerSyncNow(context, repository)
+            val now = System.currentTimeMillis()
+            val updated = note.copy(isArchived = true, isPinned = false, updatedAt = now)
+            repository.updateFromSync(updated)
+            SyncManager.syncSingleNoteFast(context, updated)
         }
     }
 
     fun unarchiveNote(note: Note) {
         viewModelScope.launch {
-            repository.update(note.copy(isArchived = false, updatedAt = System.currentTimeMillis()))
-            SyncManager.triggerSyncNow(context, repository)
+            val now = System.currentTimeMillis()
+            val updated = note.copy(isArchived = false, updatedAt = now)
+            repository.updateFromSync(updated)
+            SyncManager.syncSingleNoteFast(context, updated)
         }
     }
 
     fun archiveSelectedNotes(selectedIds: Set<Int>) {
         viewModelScope.launch {
             val all = repository.allNotes.first()
-            all.filter { it.id in selectedIds }.forEach { note ->
-                repository.update(note.copy(isArchived = true, isPinned = false, updatedAt = System.currentTimeMillis()))
+            val now = System.currentTimeMillis()
+            val updatedNotes = all.filter { it.id in selectedIds }.map { note ->
+                note.copy(isArchived = true, isPinned = false, updatedAt = now).also {
+                    repository.updateFromSync(it)
+                }
             }
-            SyncManager.triggerSyncNow(context, repository)
+            SyncManager.syncBatchNotesFast(context, updatedNotes)
         }
     }
 
@@ -343,13 +350,16 @@ class NoteViewModel(val repository: NoteRepository, private val context: Context
         onSuccess: ((Note) -> Unit)? = null
     ) {
         viewModelScope.launch {
+            val now = System.currentTimeMillis()
             val note = Note(
                 title = title,
                 content = content,
                 category = category.trim().ifEmpty { "General" },
                 colorIndex = colorIndex,
                 isPinned = isPinned,
-                timestamp = System.currentTimeMillis(),
+                timestamp = now,
+                createdAt = now,
+                updatedAt = now,
                 imageUri = imageUri,
                 isTaskList = isTaskList,
                 webUrl = webUrl,
@@ -368,35 +378,40 @@ class NoteViewModel(val repository: NoteRepository, private val context: Context
             val generatedId = repository.insert(note)
             val insertedNote = note.copy(id = generatedId.toInt())
             onSuccess?.invoke(insertedNote)
-            SyncManager.triggerSyncNow(context, repository)
+            SyncManager.syncSingleNoteFast(context, insertedNote)
         }
     }
 
     fun updateNote(note: Note) {
         viewModelScope.launch {
-            repository.update(note.copy(timestamp = System.currentTimeMillis()))
-            SyncManager.triggerSyncNow(context, repository)
+            val now = System.currentTimeMillis()
+            val updated = note.copy(timestamp = now, updatedAt = now)
+            repository.updateFromSync(updated)
+            SyncManager.syncSingleNoteFast(context, updated)
         }
     }
 
     fun updateNoteRaw(note: Note) {
         viewModelScope.launch {
-            repository.update(note)
-            SyncManager.triggerSyncNow(context, repository)
+            val updated = note.copy(updatedAt = System.currentTimeMillis())
+            repository.updateFromSync(updated)
+            SyncManager.syncSingleNoteFast(context, updated)
         }
     }
 
     fun updateNotePositions(newOrderList: List<Note>) {
         viewModelScope.launch {
-            var changed = false
+            val now = System.currentTimeMillis()
+            val changedNotes = mutableListOf<Note>()
             newOrderList.forEachIndexed { index, note ->
                 if (note.position != index) {
-                    repository.update(note.copy(position = index))
-                    changed = true
+                    val updated = note.copy(position = index, updatedAt = now)
+                    repository.updateFromSync(updated)
+                    changedNotes.add(updated)
                 }
             }
-            if (changed) {
-                SyncManager.triggerSyncNow(context, repository)
+            if (changedNotes.isNotEmpty()) {
+                SyncManager.syncBatchNotesFast(context, changedNotes)
             }
         }
     }
@@ -425,37 +440,27 @@ class NoteViewModel(val repository: NoteRepository, private val context: Context
 
     fun togglePin(note: Note) {
         viewModelScope.launch {
-            repository.update(note.copy(isPinned = !note.isPinned))
-            SyncManager.triggerSyncNow(context, repository)
+            val updated = note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis())
+            repository.updateFromSync(updated)
+            SyncManager.syncSingleNoteFast(context, updated)
         }
     }
 
     fun deleteNote(note: Note) {
         viewModelScope.launch {
-            // Delete associated images from Firebase Storage if configured
-            if (!note.imageStoragePath.isNullOrEmpty()) {
-                try {
-                    val app = com.example.sync.FirebaseConfig.getApp()
-                    if (app != null) {
-                        val storage = com.google.firebase.storage.FirebaseStorage.getInstance(app)
-                        val paths = note.imageStoragePath.split("|").filter { it.isNotBlank() }
-                        paths.forEach { path ->
-                            android.util.Log.d("SyncManager", "Storage deleting (note deleted): Removing $path")
-                            storage.reference.child(path).delete()
-                        }
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("SyncManager", "Storage deletion warning: Failed to delete associated files on note delete: ${e.message}")
-                }
-            }
-            repository.delete(note)
+            val now = System.currentTimeMillis()
+            val softDeletedNote = note.copy(
+                deletedAt = now,
+                updatedAt = now
+            )
+            repository.updateFromSync(softDeletedNote)
             try {
                 com.example.NotificationScheduler.cancel(context, note.id)
                 androidx.core.app.NotificationManagerCompat.from(context).cancel(note.id)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
-            SyncManager.triggerSyncNow(context, repository)
+            SyncManager.syncNoteDeletionFast(context, softDeletedNote)
         }
     }
 }

@@ -9,18 +9,25 @@ import com.example.data.Note
 import com.example.data.NoteRepository
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -42,17 +49,79 @@ suspend fun <T> com.google.android.gms.tasks.Task<T>.await(): T {
 }
 
 object SyncManager {
+    private const val PREFS_NAME = "firebase_sync_prefs"
+    private const val KEY_PURGED_STORAGE_NOTES_PREFIX = "purged_storage_notes_"
+
     val syncStatus = MutableStateFlow(SyncStatus.OFFLINE)
     val isUserLoggedIn = MutableStateFlow(false)
     val loggedInUserEmail = MutableStateFlow<String?>(null)
     val lastAuthError = MutableStateFlow<String?>(null)
+    val lastAuthNeedsConfigCode = MutableStateFlow(false)
 
     private var activeListener: ListenerRegistration? = null
+    private var activeListenerUserId: String? = null
+    private val syncMutex = Mutex()
+    private val pendingFullSync = AtomicBoolean(false)
+
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e("SyncManager", "Uncaught coroutine exception in SyncManager: ${throwable.message}", throwable)
         syncStatus.value = SyncStatus.ERROR
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+
+    private fun getPurgedStorageNoteIds(context: Context, userId: String): MutableSet<String> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet("$KEY_PURGED_STORAGE_NOTES_PREFIX$userId", null)
+        return saved?.toMutableSet() ?: mutableSetOf()
+    }
+
+    private fun markStorageNotePurged(context: Context, userId: String, noteId: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val set = prefs.getStringSet("$KEY_PURGED_STORAGE_NOTES_PREFIX$userId", null)?.toMutableSet() ?: mutableSetOf()
+        if (set.add(noteId)) {
+            prefs.edit().putStringSet("$KEY_PURGED_STORAGE_NOTES_PREFIX$userId", set).apply()
+        }
+    }
+
+    private fun deleteNoteStorageInBackground(context: Context, storage: FirebaseStorage?, userId: String, note: Note) {
+        val purged = getPurgedStorageNoteIds(context, userId)
+        if (purged.contains(note.noteId)) return
+
+        val pathsToDelete = mutableSetOf<String>()
+        AttachmentCacheManager.deserializeAttachments(note.attachmentsJson).forEach { att ->
+            if (att.storagePath.isNotBlank()) pathsToDelete.add(att.storagePath)
+        }
+        if (!note.imageStoragePath.isNullOrEmpty()) {
+            note.imageStoragePath.split("|").filter { it.isNotBlank() }.forEach { pathsToDelete.add(it) }
+        }
+
+        // Remove local cached attachment files immediately
+        try {
+            val dir = java.io.File(context.cacheDir, "attachments/${note.noteId}")
+            if (dir.exists()) dir.deleteRecursively()
+        } catch (_: Exception) {
+        }
+
+        if (pathsToDelete.isEmpty() || storage == null) {
+            markStorageNotePurged(context, userId, note.noteId)
+            return
+        }
+
+        // Mark purged right away so repeated syncs never spam 404 Storage deletes
+        markStorageNotePurged(context, userId, note.noteId)
+
+        scope.launch {
+            pathsToDelete.forEach { path ->
+                launch {
+                    try {
+                        storage.reference.child(path).delete().await()
+                    } catch (e: Exception) {
+                        Log.w("SyncManager", "Storage deletion warning for $path: ${e.message}")
+                    }
+                }
+            }
+        }
+    }
 
     fun isNetworkAvailable(context: Context): Boolean {
         val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -66,25 +135,48 @@ object SyncManager {
         }
     }
 
-    // Dynamic Firebase Auth login
+    // Dynamic Firebase Auth login / signup with automatic per-account config attachment
     suspend fun loginOrRegisterUser(
         context: Context,
         email: String,
         password: String,
-        preferCreateAccount: Boolean = false
+        preferCreateAccount: Boolean = false,
+        explicitConfig: FirebaseConfig? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim()
         val cleanPassword = password
         lastAuthError.value = null
+        lastAuthNeedsConfigCode.value = false
 
-        val loadedConfig = FirebaseConfig.load(context)
-        if (!loadedConfig.isValid()) {
-            lastAuthError.value = "Invalid Firebase configuration. Please verify Project ID, App ID, and API Key."
-            syncStatus.value = SyncStatus.ERROR
+        val resolvedConfig: FirebaseConfig? = if (preferCreateAccount) {
+            val candidate = explicitConfig?.takeIf { it.isValid() } ?: FirebaseConfig.load(context).takeIf { it.isValid() }
+            if (candidate == null) {
+                lastAuthError.value = "Please enter valid Firebase Project ID, App ID, and Web API Key to create a new account."
+                syncStatus.value = SyncStatus.ERROR
+                return@withContext false
+            }
+            candidate
+        } else {
+            // Log In: Never require manual Firebase config upfront; resolve automatically from
+            // explicit code -> account vault -> current local config -> encrypted cloud directory -> build-time default project.
+            val fromExplicit = explicitConfig?.takeIf { it.isValid() }
+            val fromVault = AccountConfigStore.getConfigForEmail(context, cleanEmail)
+            val fromLocal = FirebaseConfig.load(context).takeIf { it.isValid() }
+            fromExplicit
+                ?: fromVault
+                ?: fromLocal
+                ?: AccountConfigStore.lookupEncryptedConfigFromDirectory(context, cleanEmail, cleanPassword)
+                ?: AccountConfigStore.getDefaultFirebaseConfig()
+        }
+
+        if (resolvedConfig == null || !resolvedConfig.isValid()) {
+            lastAuthNeedsConfigCode.value = true
+            lastAuthError.value = "No saved Firebase config found for this email on this device. Paste your Account Code (PINOTES1:...) below or switch to Create Account."
+            syncStatus.value = SyncStatus.OFFLINE
             return@withContext false
         }
 
-        val activeConfig = loadedConfig.copy(isEnabled = true)
+        val activeConfig = FirebaseConfig.sanitized(resolvedConfig.copy(isEnabled = true))
         val app = try {
             FirebaseConfig.initialize(context, activeConfig)
         } catch (t: Throwable) {
@@ -126,26 +218,41 @@ object SyncManager {
                     auth.signInWithEmailAndPassword(cleanEmail, cleanPassword).await()
                 } catch (signInEx: Exception) {
                     if (signInEx is com.google.firebase.auth.FirebaseAuthInvalidUserException) {
-                        auth.createUserWithEmailAndPassword(cleanEmail, cleanPassword).await()
+                        lastAuthError.value = "No account found for this email. Switch to Create Account to sign up."
+                        syncStatus.value = SyncStatus.OFFLINE
+                        return@withContext false
                     } else {
                         throw signInEx
                     }
                 }
             }
 
-            if (authResult.user != null) {
-                FirebaseConfig.save(
-                    context,
-                    activeConfig.copy(
-                        isEnabled = true,
-                        userEmail = cleanEmail,
-                        userPassword = cleanPassword
-                    )
+            val user = authResult.user
+            if (user != null) {
+                val finalEmail = user.email ?: cleanEmail
+                val attachedConfig = activeConfig.copy(
+                    isEnabled = true,
+                    userEmail = finalEmail,
+                    userPassword = cleanPassword
                 )
+                FirebaseConfig.save(context, attachedConfig)
+                AccountConfigStore.saveConfigForEmail(context, finalEmail, attachedConfig)
+
+                // Back up config to authenticated user doc + optional encrypted directory in background
+                scope.launch {
+                    val existingRemote = AccountConfigStore.loadAccountConfigFromUserDoc(app, user.uid)
+                    if (existingRemote != null && existingRemote.projectId == attachedConfig.projectId) {
+                        AccountConfigStore.saveConfigForEmail(context, finalEmail, existingRemote)
+                    }
+                    AccountConfigStore.saveAccountConfigToUserDoc(app, user.uid, finalEmail, attachedConfig)
+                    AccountConfigStore.saveEncryptedConfigToDirectory(context, finalEmail, cleanPassword, attachedConfig)
+                }
+
                 isUserLoggedIn.value = true
-                loggedInUserEmail.value = authResult.user?.email ?: cleanEmail
+                loggedInUserEmail.value = finalEmail
                 syncStatus.value = SyncStatus.SYNCED
                 lastAuthError.value = null
+                lastAuthNeedsConfigCode.value = false
                 return@withContext true
             }
             lastAuthError.value = "Authentication returned no user."
@@ -171,43 +278,65 @@ object SyncManager {
         } catch (_: Throwable) {
         }
         activeListener = null
+        activeListenerUserId = null
 
         isUserLoggedIn.value = false
         loggedInUserEmail.value = null
         lastAuthError.value = null
+        lastAuthNeedsConfigCode.value = false
 
         val config = FirebaseConfig.load(context)
+        // Preserve attached config in per-email vault so future Log Ins auto-attach seamlessly
+        if (config.isValid() && config.userEmail.isNotBlank()) {
+            AccountConfigStore.saveConfigForEmail(context, config.userEmail, config)
+        }
         FirebaseConfig.save(context, config.copy(isEnabled = false, userEmail = "", userPassword = ""))
         syncStatus.value = SyncStatus.OFFLINE
+    }
+
+    private suspend fun ensureAuthenticatedContext(context: Context): Pair<FirebaseApp, String>? {
+        val config = FirebaseConfig.load(context)
+        if (!config.isValid() || !config.isEnabled) {
+            syncStatus.value = SyncStatus.OFFLINE
+            return null
+        }
+        if (!isNetworkAvailable(context)) {
+            syncStatus.value = SyncStatus.OFFLINE
+            return null
+        }
+        val app = FirebaseConfig.getApp() ?: FirebaseConfig.initialize(context, config) ?: run {
+            syncStatus.value = SyncStatus.ERROR
+            return null
+        }
+        val auth = FirebaseAuth.getInstance(app)
+        val uid = auth.uid
+        if (uid != null) {
+            isUserLoggedIn.value = true
+            loggedInUserEmail.value = auth.currentUser?.email ?: config.userEmail
+            return app to uid
+        }
+        if (config.userEmail.isNotBlank() && config.userPassword.isNotBlank()) {
+            val authResult = auth.signInWithEmailAndPassword(config.userEmail, config.userPassword).await()
+            val user = authResult.user
+            if (user != null) {
+                val email = user.email ?: config.userEmail
+                AccountConfigStore.saveConfigForEmail(context, email, config)
+                isUserLoggedIn.value = true
+                loggedInUserEmail.value = email
+                return app to user.uid
+            }
+        }
+        return null
     }
 
     fun initializeSync(context: Context, noteRepository: NoteRepository) {
         scope.launch {
             try {
-                val config = FirebaseConfig.load(context)
-                if (config.isValid() && config.isEnabled) {
-                    val app = FirebaseConfig.initialize(context, config)
-                    if (app != null) {
-                        val auth = FirebaseAuth.getInstance(app)
-                        val currentUser = auth.currentUser
-                        if (currentUser != null) {
-                            isUserLoggedIn.value = true
-                            loggedInUserEmail.value = currentUser.email ?: config.userEmail
-                            // Auto sync on startup if firebase account is setup
-                            triggerSyncNow(context, noteRepository)
-                        } else if (config.userEmail.isNotBlank() && config.userPassword.isNotBlank()) {
-                            // Re-authenticate
-                            val authResult = auth.signInWithEmailAndPassword(config.userEmail, config.userPassword).await()
-                            if (authResult.user != null) {
-                                isUserLoggedIn.value = true
-                                loggedInUserEmail.value = authResult.user?.email ?: config.userEmail
-                                // Auto sync on startup if firebase account is setup
-                                triggerSyncNow(context, noteRepository)
-                            }
-                        }
-                    }
-                } else {
-                    syncStatus.value = SyncStatus.OFFLINE
+                val pair = ensureAuthenticatedContext(context)
+                if (pair != null) {
+                    val (app, uid) = pair
+                    startRealtimeListener(context, app, uid, noteRepository)
+                    triggerSyncNow(context, app, uid, noteRepository)
                 }
             } catch (t: Throwable) {
                 Log.e("SyncManager", "initializeSync failed safely: ${t.message}", t)
@@ -216,36 +345,113 @@ object SyncManager {
         }
     }
 
-    // Force run sync right now
+    /**
+     * Ultra-fast single-note deletion sync: immediately writes the deletion tombstone
+     * to Firestore (one tiny merge call) and cleans up Storage in the background without blocking.
+     */
+    fun syncNoteDeletionFast(context: Context, note: Note) {
+        scope.launch {
+            try {
+                val pair = ensureAuthenticatedContext(context) ?: return@launch
+                val (app, uid) = pair
+                syncStatus.value = SyncStatus.SYNCING
+                val firestore = FirebaseFirestore.getInstance(app)
+                val deletedTime = note.deletedAt ?: System.currentTimeMillis()
+                val updatedTime = maxOf(note.updatedAt, deletedTime)
+                val tombstone = mapOf(
+                    "noteId" to note.noteId,
+                    "deletedAt" to deletedTime,
+                    "updatedAt" to updatedTime
+                )
+                firestore.collection("users").document(uid)
+                    .collection("notes").document(note.noteId)
+                    .set(tombstone, SetOptions.merge())
+                    .await()
+
+                val storage = try {
+                    FirebaseStorage.getInstance(app)
+                } catch (_: Throwable) {
+                    null
+                }
+                deleteNoteStorageInBackground(context, storage, uid, note)
+                syncStatus.value = SyncStatus.SYNCED
+            } catch (t: Throwable) {
+                Log.e("SyncManager", "syncNoteDeletionFast failed safely: ${t.message}", t)
+                syncStatus.value = SyncStatus.ERROR
+            }
+        }
+    }
+
+    /**
+     * Fast single-note create/update sync: pushes metadata to Firestore immediately via merge,
+     * then uploads any un-synced local attachments asynchronously so UI edits sync in milliseconds.
+     */
+    fun syncSingleNoteFast(context: Context, note: Note) {
+        scope.launch {
+            try {
+                val pair = ensureAuthenticatedContext(context) ?: return@launch
+                val (app, uid) = pair
+                syncStatus.value = SyncStatus.SYNCING
+                val firestore = FirebaseFirestore.getInstance(app)
+                firestore.collection("users").document(uid)
+                    .collection("notes").document(note.noteId)
+                    .set(note.toFirestoreMap(), SetOptions.merge())
+                    .await()
+                syncStatus.value = SyncStatus.SYNCED
+
+                // Upload local attachments in the background if any exist
+                val hasLocalImage = !note.imageUri.isNullOrBlank() && note.imageUri.split("|").any { uri ->
+                    uri.isNotBlank() && !uri.startsWith("http://") && !uri.startsWith("https://") && !uri.startsWith("data:", ignoreCase = true)
+                }
+                val hasLocalFile = !note.attachmentUri.isNullOrBlank() && note.attachmentUri.split("|").any { uri ->
+                    uri.isNotBlank() && !uri.startsWith("http://") && !uri.startsWith("https://") && !uri.startsWith("data:", ignoreCase = true)
+                }
+                if (hasLocalImage || hasLocalFile) {
+                    val repo = NoteRepository(com.example.data.AppDatabase.getDatabase(context).noteDao())
+                    triggerSyncNow(context, app, uid, repo)
+                }
+            } catch (t: Throwable) {
+                Log.e("SyncManager", "syncSingleNoteFast failed safely: ${t.message}", t)
+                syncStatus.value = SyncStatus.ERROR
+            }
+        }
+    }
+
+    /**
+     * Fast batched push for multi-note operations (e.g., reordering or bulk archiving).
+     */
+    fun syncBatchNotesFast(context: Context, notes: List<Note>) {
+        if (notes.isEmpty()) return
+        scope.launch {
+            try {
+                val pair = ensureAuthenticatedContext(context) ?: return@launch
+                val (app, uid) = pair
+                syncStatus.value = SyncStatus.SYNCING
+                val firestore = FirebaseFirestore.getInstance(app)
+                val notesCol = firestore.collection("users").document(uid).collection("notes")
+                notes.chunked(400).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { n ->
+                        batch.set(notesCol.document(n.noteId), n.toFirestoreMap(), SetOptions.merge())
+                    }
+                    batch.commit().await()
+                }
+                syncStatus.value = SyncStatus.SYNCED
+            } catch (t: Throwable) {
+                Log.e("SyncManager", "syncBatchNotesFast failed safely: ${t.message}", t)
+                syncStatus.value = SyncStatus.ERROR
+            }
+        }
+    }
+
+    // Force run full reconciliation sync right now (coalesced so overlapping calls never stall)
     fun triggerSyncNow(context: Context, noteRepository: NoteRepository) {
         scope.launch {
             try {
-                val config = FirebaseConfig.load(context)
-                if (!config.isValid() || !config.isEnabled) {
-                    syncStatus.value = SyncStatus.OFFLINE
-                    return@launch
-                }
-                if (!isNetworkAvailable(context)) {
-                    syncStatus.value = SyncStatus.OFFLINE
-                    return@launch
-                }
-                val app = FirebaseConfig.getApp() ?: FirebaseConfig.initialize(context, config)
-                if (app == null) {
-                    syncStatus.value = SyncStatus.ERROR
-                    return@launch
-                }
-                val auth = FirebaseAuth.getInstance(app)
-                val uid = auth.uid
-                if (uid != null) {
-                    triggerSyncNow(context, app, uid, noteRepository)
-                } else if (config.userEmail.isNotBlank() && config.userPassword.isNotBlank()) {
-                    val authResult = auth.signInWithEmailAndPassword(config.userEmail, config.userPassword).await()
-                    authResult.user?.let {
-                        isUserLoggedIn.value = true
-                        loggedInUserEmail.value = it.email ?: config.userEmail
-                        triggerSyncNow(context, app, it.uid, noteRepository)
-                    }
-                }
+                val pair = ensureAuthenticatedContext(context) ?: return@launch
+                val (app, uid) = pair
+                startRealtimeListener(context, app, uid, noteRepository)
+                triggerSyncNow(context, app, uid, noteRepository)
             } catch (t: Throwable) {
                 Log.e("SyncManager", "triggerSyncNow failed safely: ${t.message}", t)
                 syncStatus.value = SyncStatus.ERROR
@@ -258,9 +464,20 @@ object SyncManager {
             syncStatus.value = SyncStatus.OFFLINE
             return
         }
-        syncStatus.value = SyncStatus.SYNCING
-        val success = performFullSync(context, app, userId, noteRepository)
-        syncStatus.value = if (success) SyncStatus.SYNCED else SyncStatus.ERROR
+        if (!syncMutex.tryLock()) {
+            pendingFullSync.set(true)
+            return
+        }
+        try {
+            do {
+                pendingFullSync.set(false)
+                syncStatus.value = SyncStatus.SYNCING
+                val success = performFullSync(context, app, userId, noteRepository)
+                syncStatus.value = if (success) SyncStatus.SYNCED else SyncStatus.ERROR
+            } while (pendingFullSync.get() && isNetworkAvailable(context))
+        } finally {
+            syncMutex.unlock()
+        }
     }
 
     /**
@@ -502,35 +719,89 @@ object SyncManager {
                 Log.w("SyncManager", "FirebaseStorage unavailable (${storageEx.message}); continuing Firestore sync without Storage")
                 null
             }
-            val localNotes = noteRepository.getAllNotesDirect()
-            val remoteNotesSnapshot = firestore.collection("users").document(userId).collection("notes")
-                .get().await()
-                
+            val notesCol = firestore.collection("users").document(userId).collection("notes")
+            val configRef = firestore.collection("users").document(userId).collection("config").document("preferences")
+
+            // Fetch local DB, remote notes, and remote category config in parallel
+            val (localNotes, remoteNotesSnapshot, remoteConfigSnapshot) = coroutineScope {
+                val localDeferred = async { noteRepository.getAllNotesDirect() }
+                val remoteNotesDeferred = async { notesCol.get().await() }
+                val remoteConfigDeferred = async {
+                    try {
+                        configRef.get().await()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                Triple(localDeferred.await(), remoteNotesDeferred.await(), remoteConfigDeferred.await())
+            }
+
             val remoteNotesMap = remoteNotesSnapshot.documents.associateBy { it.id }
-            
+            val localNotesMap = localNotes.associateBy { it.noteId }
+            val pendingBatchWrites = mutableListOf<Pair<String, Map<String, Any?>>>()
+            val purgedNoteIds = getPurgedStorageNoteIds(context, userId)
+
             for (localNote in localNotes) {
+                // Fast path for soft-deleted notes: skip attachment uploads and skip already-purged Storage deletes
+                if (localNote.deletedAt != null) {
+                    if (!purgedNoteIds.contains(localNote.noteId)) {
+                        deleteNoteStorageInBackground(context, storage, userId, localNote)
+                    }
+                    val remoteDoc = remoteNotesMap[localNote.noteId]
+                    if (remoteDoc == null) {
+                        val tombstone = mapOf(
+                            "noteId" to localNote.noteId,
+                            "deletedAt" to localNote.deletedAt,
+                            "updatedAt" to localNote.updatedAt
+                        )
+                        pendingBatchWrites.add(localNote.noteId to tombstone)
+                    } else {
+                        val remoteData = remoteDoc.data
+                        val remoteDeletedAt = (remoteData?.get("deletedAt") as? Number)?.toLong()
+                        val remoteUpdatedAt = (remoteData?.get("updatedAt") as? Number)?.toLong() ?: 0L
+                        val localDeletionTime = localNote.deletedAt
+                        if (remoteDeletedAt == null) {
+                            if (remoteUpdatedAt > localDeletionTime) {
+                                // Remote was edited after local deletion -> restore locally
+                                val remoteNote = remoteData?.toNote(context, localId = localNote.id)
+                                if (remoteNote != null) {
+                                    noteRepository.updateFromSync(remoteNote.copy(id = localNote.id))
+                                }
+                            } else {
+                                // Propagate deletion tombstone to Firestore
+                                val tombstone = mapOf(
+                                    "noteId" to localNote.noteId,
+                                    "deletedAt" to localDeletionTime,
+                                    "updatedAt" to maxOf(localNote.updatedAt, localDeletionTime)
+                                )
+                                pendingBatchWrites.add(localNote.noteId to tombstone)
+                            }
+                        }
+                        // If both local and remote are already deleted, skip redundant upload completely!
+                    }
+                    continue
+                }
+
                 var updatedLocalNote = localNote
                 var attachmentsChanged = false
-                
+
                 // Read current local attachments
                 val currentLocalAttachments = AttachmentCacheManager.deserializeAttachments(localNote.attachmentsJson).toMutableList()
                 val newAttachments = mutableListOf<SyncAttachment>()
-                
+
                 // 1. Image Uri check
                 val imageUrisToSync = if (!localNote.imageUri.isNullOrEmpty()) {
                     localNote.imageUri.split("|").filter { it.isNotBlank() }
                 } else emptyList()
-                
+
                 val finalImageUris = mutableListOf<String>()
                 for (imgUri in imageUrisToSync) {
                     if (imgUri.startsWith("http://") || imgUri.startsWith("https://") || imgUri.startsWith("data:", ignoreCase = true)) {
-                        // Keep remote or inline data URI
                         finalImageUris.add(imgUri)
                         val existing = currentLocalAttachments.find { it.downloadUrl == imgUri }
                         if (existing != null) {
                             newAttachments.add(existing)
                         } else if (!imgUri.startsWith("data:", ignoreCase = true)) {
-                            // Rehydrate metadata dynamically for safe migration
                             val fallbackName = AttachmentCacheManager.sanitizeFileName(Uri.parse(imgUri).lastPathSegment ?: "image.jpg", "jpg")
                             newAttachments.add(
                                 SyncAttachment(
@@ -543,7 +814,6 @@ object SyncManager {
                             )
                         }
                     } else {
-                        // Check if this local file was previously synced or cached from remote
                         val fileNameHint = imgUri.substringAfterLast('/')
                         val existing = currentLocalAttachments.find {
                             it.downloadUrl == imgUri ||
@@ -553,11 +823,10 @@ object SyncManager {
                             finalImageUris.add(existing.downloadUrl)
                             newAttachments.add(existing)
                         } else if (storage != null) {
-                            // Needs upload to Firebase Storage
                             val att = uploadAndCreateAttachment(context, localNote.noteId, imgUri, storage, userId)
                             if (att != null) {
                                 newAttachments.add(att)
-                                finalImageUris.add(att.downloadUrl) // Save remote url locally so we know it's synced
+                                finalImageUris.add(att.downloadUrl)
                                 attachmentsChanged = true
                             } else {
                                 finalImageUris.add(imgUri)
@@ -567,16 +836,15 @@ object SyncManager {
                         }
                     }
                 }
-                
+
                 // 2. Attachment Uri check
                 val attachmentsToSync = if (!localNote.attachmentUri.isNullOrEmpty()) {
                     localNote.attachmentUri.split("|").filter { it.isNotBlank() }
                 } else emptyList()
-                
+
                 val finalAttachmentUris = mutableListOf<String>()
                 for (attUri in attachmentsToSync) {
                     if (!attUri.startsWith("http://") && !attUri.startsWith("https://") && !attUri.startsWith("data:", ignoreCase = true)) {
-                        // Needs upload if storage is available
                         val att = if (storage != null) uploadAndCreateAttachment(context, localNote.noteId, attUri, storage, userId) else null
                         if (att != null) {
                             newAttachments.add(att)
@@ -586,7 +854,6 @@ object SyncManager {
                             finalAttachmentUris.add(attUri)
                         }
                     } else {
-                        // Keep remote
                         finalAttachmentUris.add(attUri)
                         val existing = currentLocalAttachments.find { it.downloadUrl == attUri }
                         if (existing != null) {
@@ -605,8 +872,7 @@ object SyncManager {
                         }
                     }
                 }
-                
-                // If attachments list changed, or the note is new but has attachments
+
                 if (attachmentsChanged || (localNote.attachmentsJson.isNullOrBlank() && newAttachments.isNotEmpty())) {
                     val serialized = AttachmentCacheManager.serializeAttachments(newAttachments)
                     updatedLocalNote = updatedLocalNote.copy(
@@ -616,7 +882,6 @@ object SyncManager {
                     )
                 }
 
-                // Make sure imageUrl and imageStoragePath are computed from local image attachments
                 val imageAtts = newAttachments.filter { it.mimeType.startsWith("image/") }
                 var finalImageUrl = if (imageAtts.isNotEmpty()) {
                     imageAtts.joinToString("|") { it.downloadUrl }
@@ -629,7 +894,6 @@ object SyncManager {
                     localNote.imageStoragePath
                 }
 
-                // Never overwrite a valid imageUrl with null. Preserve existing image references.
                 if (finalImageUrl.isNullOrEmpty() && !localNote.imageUrl.isNullOrEmpty()) {
                     finalImageUrl = localNote.imageUrl
                 }
@@ -641,81 +905,26 @@ object SyncManager {
                     imageUrl = finalImageUrl,
                     imageStoragePath = finalImageStoragePath
                 )
-                
-                // Handle Storage deletion if local note is soft-deleted
-                if (updatedLocalNote.deletedAt != null && storage != null) {
-                    val attachmentsToDelete = AttachmentCacheManager.deserializeAttachments(updatedLocalNote.attachmentsJson)
-                    for (att in attachmentsToDelete) {
-                        if (att.storagePath.isNotEmpty()) {
-                            try {
-                                Log.d("SyncManager", "Storage deleting: Removing ${att.storagePath} for deleted note ${updatedLocalNote.noteId}")
-                                storage.reference.child(att.storagePath).delete().await()
-                            } catch (e: Exception) {
-                                Log.w("SyncManager", "Storage deletion warning: Failed to delete path ${att.storagePath}: ${e.message}")
-                            }
-                        }
-                    }
-                    if (!updatedLocalNote.imageStoragePath.isNullOrEmpty()) {
-                        val paths = updatedLocalNote.imageStoragePath.split("|").filter { it.isNotBlank() }
-                        for (p in paths) {
-                            try {
-                                Log.d("SyncManager", "Storage deleting: Removing image storage path $p for deleted note ${updatedLocalNote.noteId}")
-                                storage.reference.child(p).delete().await()
-                            } catch (e: Exception) {
-                                Log.w("SyncManager", "Storage deletion warning: Failed to delete path $p: ${e.message}")
-                            }
-                        }
-                    }
-                    try {
-                        val dir = java.io.File(context.cacheDir, "attachments/${updatedLocalNote.noteId}")
-                        if (dir.exists()) {
-                            dir.deleteRecursively()
-                        }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
-                
+
                 if (attachmentsChanged) {
                     updatedLocalNote = updatedLocalNote.copy(updatedAt = System.currentTimeMillis())
                     noteRepository.update(updatedLocalNote)
                 }
-                
+
                 val remoteDoc = remoteNotesMap[localNote.noteId]
                 if (remoteDoc == null) {
-                    // Upload to Firebase (includes deletedAt if soft deleted)
-                    firestore.collection("users").document(userId).collection("notes")
-                        .document(localNote.noteId)
-                        .set(updatedLocalNote.toFirestoreMap()).await()
+                    pendingBatchWrites.add(localNote.noteId to updatedLocalNote.toFirestoreMap())
                 } else {
                     val remoteNote = remoteDoc.data?.toNote(context, localId = localNote.id)
                     if (remoteNote != null) {
-                        val localIsDeleted = updatedLocalNote.deletedAt != null
                         val remoteIsDeleted = remoteNote.deletedAt != null
-
-                        if (localIsDeleted && !remoteIsDeleted) {
-                            // Local was deleted. Check if remote was edited AFTER local deletion
-                            val deletionTime = updatedLocalNote.deletedAt ?: updatedLocalNote.updatedAt
-                            if (remoteNote.updatedAt > deletionTime) {
-                                // Remote was edited after deletion -> restore remote note locally
-                                noteRepository.updateFromSync(remoteNote.copy(id = localNote.id))
-                            } else {
-                                // Propagate local deletion to Firestore
-                                firestore.collection("users").document(userId).collection("notes")
-                                    .document(localNote.noteId)
-                                    .set(updatedLocalNote.toFirestoreMap()).await()
-                            }
-                        } else if (!localIsDeleted && remoteIsDeleted) {
-                            // Remote was deleted. Check if local was edited AFTER remote deletion
+                        if (remoteIsDeleted) {
                             val remoteDeletionTime = remoteNote.deletedAt ?: remoteNote.updatedAt
                             if (updatedLocalNote.updatedAt > remoteDeletionTime) {
-                                // Local was edited after remote deletion -> upload local note to Firestore
-                                firestore.collection("users").document(userId).collection("notes")
-                                    .document(localNote.noteId)
-                                    .set(updatedLocalNote.toFirestoreMap()).await()
+                                pendingBatchWrites.add(localNote.noteId to updatedLocalNote.toFirestoreMap())
                             } else {
-                                // Apply remote deletion locally
                                 noteRepository.updateFromSync(updatedLocalNote.copy(deletedAt = remoteNote.deletedAt, updatedAt = remoteNote.updatedAt))
+                                markStorageNotePurged(context, userId, updatedLocalNote.noteId)
                                 try {
                                     com.example.NotificationScheduler.cancel(context, updatedLocalNote.id)
                                     androidx.core.app.NotificationManagerCompat.from(context).cancel(updatedLocalNote.id)
@@ -723,15 +932,9 @@ object SyncManager {
                                     e.printStackTrace()
                                 }
                             }
-                        } else if (localIsDeleted && remoteIsDeleted) {
-                            // Both deleted -> sync deletion state to Firestore
-                            firestore.collection("users").document(userId).collection("notes")
-                                .document(localNote.noteId)
-                                .set(updatedLocalNote.toFirestoreMap()).await()
                         } else {
                             // Both active
                             if (updatedLocalNote.updatedAt > remoteNote.updatedAt) {
-                                // Local is newer
                                 val finalLocalNote = if (updatedLocalNote.imageUrl.isNullOrEmpty() && !remoteNote.imageUrl.isNullOrEmpty()) {
                                     updatedLocalNote.copy(
                                         imageUrl = remoteNote.imageUrl,
@@ -740,11 +943,8 @@ object SyncManager {
                                 } else {
                                     updatedLocalNote
                                 }
-                                firestore.collection("users").document(userId).collection("notes")
-                                    .document(localNote.noteId)
-                                    .set(finalLocalNote.toFirestoreMap()).await()
+                                pendingBatchWrites.add(localNote.noteId to finalLocalNote.toFirestoreMap())
                             } else if (remoteNote.updatedAt > updatedLocalNote.updatedAt) {
-                                // Remote is newer
                                 val finalRemoteNote = if (remoteNote.imageUrl.isNullOrEmpty() && !updatedLocalNote.imageUrl.isNullOrEmpty()) {
                                     remoteNote.copy(
                                         imageUrl = updatedLocalNote.imageUrl,
@@ -770,12 +970,22 @@ object SyncManager {
                     }
                 }
             }
-            
-            // Check for notes on remote that aren't present locally at all
+
+            // Commit all Firestore note uploads/deletions in parallel-efficient WriteBatches (max 400 per batch)
+            if (pendingBatchWrites.isNotEmpty()) {
+                pendingBatchWrites.chunked(400).forEach { chunk ->
+                    val batch = firestore.batch()
+                    for ((docId, dataMap) in chunk) {
+                        batch.set(notesCol.document(docId), dataMap, SetOptions.merge())
+                    }
+                    batch.commit().await()
+                }
+            }
+
+            // Check for notes on remote that aren't present locally at all (O(1) lookup)
             for (remoteDoc in remoteNotesSnapshot.documents) {
                 val noteId = remoteDoc.id
-                val existsLocally = localNotes.any { it.noteId == noteId }
-                if (!existsLocally) {
+                if (!localNotesMap.containsKey(noteId)) {
                     val remoteNote = remoteDoc.data?.toNote(context, localId = 0) ?: continue
                     if (remoteNote.deletedAt == null) {
                         val newId = noteRepository.insertFromSync(remoteNote)
@@ -796,17 +1006,15 @@ object SyncManager {
             try {
                 val localConfigPrefs = context.applicationContext.getSharedPreferences("category_prefs", Context.MODE_PRIVATE)
                 val localUpdatedAt = localConfigPrefs.getLong("config_updated_at", 0L)
-                
-                val configRef = firestore.collection("users").document(userId).collection("config").document("preferences")
-                val remoteConfigSnapshot = configRef.get().await()
-                
-                if (remoteConfigSnapshot.exists()) {
+
+                if (remoteConfigSnapshot != null && remoteConfigSnapshot.exists()) {
                     val remoteUpdatedAt = remoteConfigSnapshot.getLong("updatedAt") ?: 0L
+                    @Suppress("UNCHECKED_CAST")
                     val remoteCategories = remoteConfigSnapshot.get("categories") as? List<String>
+                    @Suppress("UNCHECKED_CAST")
                     val remoteTags = remoteConfigSnapshot.get("tags") as? List<String>
-                    
+
                     if (localUpdatedAt > remoteUpdatedAt) {
-                        // Local categories are newer, upload them to Firestore
                         val localCategories = com.example.data.CategoryPrefs.getCategories(context)
                         val localTags = com.example.data.CategoryPrefs.getTags(context)
                         val configData = mapOf(
@@ -814,10 +1022,8 @@ object SyncManager {
                             "tags" to localTags,
                             "updatedAt" to localUpdatedAt
                         )
-                        configRef.set(configData).await()
-                        Log.d("SyncManager", "Synced categories: Uploaded local categories/tags list to Firestore")
+                        configRef.set(configData, SetOptions.merge()).await()
                     } else if (remoteUpdatedAt > localUpdatedAt) {
-                        // Remote is newer, pull them to local storage
                         if (remoteCategories != null && remoteCategories.isNotEmpty()) {
                             com.example.data.CategoryPrefs.saveCategories(context, remoteCategories)
                         }
@@ -825,10 +1031,8 @@ object SyncManager {
                             com.example.data.CategoryPrefs.saveTags(context, remoteTags)
                         }
                         localConfigPrefs.edit().putLong("config_updated_at", remoteUpdatedAt).apply()
-                        Log.d("SyncManager", "Synced categories: Downloaded remote categories/tags list to local SharedPreferences")
                     }
-                } else {
-                    // No config exists on Firestore yet, upload local categories and tags list
+                } else if (remoteConfigSnapshot != null) {
                     val localCategories = com.example.data.CategoryPrefs.getCategories(context)
                     val localTags = com.example.data.CategoryPrefs.getTags(context)
                     val defaultTime = if (localUpdatedAt > 0L) localUpdatedAt else System.currentTimeMillis()
@@ -837,9 +1041,8 @@ object SyncManager {
                         "tags" to localTags,
                         "updatedAt" to defaultTime
                     )
-                    configRef.set(configData).await()
+                    configRef.set(configData, SetOptions.merge()).await()
                     localConfigPrefs.edit().putLong("config_updated_at", defaultTime).apply()
-                    Log.d("SyncManager", "Synced categories: Initialized remote categories/tags preferences list on Firestore")
                 }
             } catch (cfgEx: Exception) {
                 Log.e("SyncManager", "Synced categories warning: Failed to sync categories config list: ${cfgEx.message}")
@@ -898,10 +1101,92 @@ object SyncManager {
     }
 
     /**
-     * Set up realtime Firestore remote listener
+     * Set up lightweight realtime Firestore remote listener so edits and deletions sync instantly.
      */
     private fun startRealtimeListener(context: Context, app: FirebaseApp, userId: String, noteRepository: NoteRepository) {
-        // Disabled for manual sync mode
+        if (activeListener != null && activeListenerUserId == userId) return
+        try {
+            activeListener?.remove()
+        } catch (_: Throwable) {
+        }
+        activeListenerUserId = userId
+        val appContext = context.applicationContext
+        val firestore = FirebaseFirestore.getInstance(app)
+        activeListener = firestore.collection("users").document(userId).collection("notes")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null || snapshot.metadata.hasPendingWrites()) return@addSnapshotListener
+                val changes = snapshot.documentChanges
+                if (changes.isEmpty()) return@addSnapshotListener
+                scope.launch {
+                    for (change in changes) {
+                        try {
+                            val doc = change.document
+                            val data = doc.data
+                            val noteId = doc.id
+                            val local = noteRepository.getNoteByNoteId(noteId)
+                            val remoteDeletedAt = (data["deletedAt"] as? Number)?.toLong()
+                            val remoteUpdatedAt = (data["updatedAt"] as? Number)?.toLong() ?: 0L
+
+                            if (change.type == DocumentChange.Type.REMOVED) {
+                                if (local != null && local.deletedAt == null) {
+                                    val now = System.currentTimeMillis()
+                                    noteRepository.updateFromSync(local.copy(deletedAt = now, updatedAt = now))
+                                    try {
+                                        com.example.NotificationScheduler.cancel(appContext, local.id)
+                                        androidx.core.app.NotificationManagerCompat.from(appContext).cancel(local.id)
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                continue
+                            }
+
+                            if (remoteDeletedAt != null) {
+                                if (local != null && local.deletedAt == null && local.updatedAt <= remoteDeletedAt) {
+                                    noteRepository.updateFromSync(local.copy(deletedAt = remoteDeletedAt, updatedAt = maxOf(remoteUpdatedAt, remoteDeletedAt)))
+                                    markStorageNotePurged(appContext, userId, noteId)
+                                    try {
+                                        com.example.NotificationScheduler.cancel(appContext, local.id)
+                                        androidx.core.app.NotificationManagerCompat.from(appContext).cancel(local.id)
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                continue
+                            }
+
+                            val remoteNote = data.toNote(appContext, localId = local?.id ?: 0)
+                            if (local == null) {
+                                val newId = noteRepository.insertFromSync(remoteNote)
+                                val inserted = remoteNote.copy(id = newId.toInt())
+                                preCacheNoteImages(appContext, inserted)
+                                if (inserted.isScheduled && inserted.scheduledTime != null) {
+                                    try {
+                                        com.example.NotificationScheduler.schedule(appContext, inserted)
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            } else if (remoteNote.updatedAt > local.updatedAt) {
+                                val merged = if (remoteNote.imageUrl.isNullOrEmpty() && !local.imageUrl.isNullOrEmpty()) {
+                                    remoteNote.copy(id = local.id, imageUrl = local.imageUrl, imageStoragePath = local.imageStoragePath)
+                                } else {
+                                    remoteNote.copy(id = local.id)
+                                }
+                                noteRepository.updateFromSync(merged)
+                                preCacheNoteImages(appContext, merged)
+                                try {
+                                    if (merged.isScheduled && merged.scheduledTime != null) {
+                                        com.example.NotificationScheduler.schedule(appContext, merged)
+                                    } else {
+                                        com.example.NotificationScheduler.cancel(appContext, merged.id)
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            Log.w("SyncManager", "Realtime change handling warning: ${e.message}")
+                        }
+                    }
+                }
+            }
     }
 }
 

@@ -263,6 +263,81 @@ class MainActivity : ComponentActivity() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
+                val hiddenCategories = com.example.data.CategoryPrefs.getHiddenCategories(context)
+                val isHiddenCategory = hiddenCategories.any { it.equals(note.category, ignoreCase = true) }
+
+                if (isHiddenCategory) {
+                    val hiddenTitle = if (note.isScheduled) "Hidden Reminder" else "Hidden Note"
+                    val hiddenText = "Content hidden — open PINotes to view"
+                    val publicNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.ic_lock_lock)
+                        .setContentTitle(hiddenTitle)
+                        .setContentText(hiddenText)
+                        .setPriority(NotificationCompat.PRIORITY_HIGH)
+                        .setCategory(if (note.isScheduled) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_MESSAGE)
+                        .build()
+
+                    val hiddenBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.ic_lock_lock)
+                        .setContentTitle(hiddenTitle)
+                        .setContentText(hiddenText)
+                        .setPriority(NotificationCompat.PRIORITY_HIGH)
+                        .setCategory(if (note.isScheduled) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_MESSAGE)
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        .setPublicVersion(publicNotification)
+                        .setWhen(note.scheduledTime ?: System.currentTimeMillis())
+                        .setShowWhen(true)
+                        .setDefaults(NotificationCompat.DEFAULT_ALL)
+                        .setContentIntent(pendingIntent)
+                        .setAutoCancel(!note.isPersistentNotification)
+                        .setOngoing(note.isPersistentNotification)
+
+                    if (note.isPersistentNotification) {
+                        val swipeIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                            action = "com.example.ACTION_PERSISTENT_SWIPED"
+                            putExtra("note_id", note.id)
+                        }
+                        val swipePendingIntent = PendingIntent.getBroadcast(
+                            context,
+                            note.id * 1000 + 777,
+                            swipeIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        hiddenBuilder.setDeleteIntent(swipePendingIntent)
+
+                        val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                            action = "com.example.ACTION_DISMISS_NOTIFICATION"
+                            putExtra("note_id", note.id)
+                        }
+                        val dismissPendingIntent = PendingIntent.getBroadcast(
+                            context,
+                            note.id * 1000 + 999,
+                            dismissIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        hiddenBuilder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Done", dismissPendingIntent)
+                    }
+
+                    try {
+                        with(NotificationManagerCompat.from(context)) {
+                            if (ActivityCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                            ) {
+                                notify(note.id, hiddenBuilder.build())
+                            } else {
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    Toast.makeText(context, "Notifications permission is required to push notes.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    } catch (e: SecurityException) {
+                        e.printStackTrace()
+                    }
+                    return@withContext
+                }
+
                 var title = note.title.ifEmpty { "Untitled Note" }
                 if (!note.attachmentUri.isNullOrEmpty()) {
                     val attachmentName = try {
@@ -728,8 +803,19 @@ fun MainScreen(
                 if (noteId != -1) {
                     val targetNote = notes.find { it.id == noteId }
                     if (targetNote != null) {
-                        activeNoteForEdit = targetNote
-                        showEditorDialog = true
+                        val hiddenCatsNow = com.example.data.CategoryPrefs.getHiddenCategories(context)
+                        val passcodeOn = com.example.data.CategoryPrefs.isPasscodeEnabled(context) &&
+                            !com.example.data.CategoryPrefs.getPasscode(context).isNullOrBlank()
+                        val unlockedNow = viewModel.sessionUnlockedCategories.value
+                        val locked = hiddenCatsNow.any { it.equals(targetNote.category, ignoreCase = true) } &&
+                            passcodeOn &&
+                            unlockedNow.none { it.equals(targetNote.category, ignoreCase = true) }
+                        if (locked) {
+                            Toast.makeText(context, "Unlock '${targetNote.category}' to view this hidden note.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            activeNoteForEdit = targetNote
+                            showEditorDialog = true
+                        }
                         intent.removeExtra("open_note_id")
                     }
                 }
@@ -2207,7 +2293,7 @@ fun MainScreen(
             )
         }
 
-        // Google Login & Cloud Sync Dialog (Repurposed as Decentralized Firebase Sync Configuration)
+        // Google Login & Cloud Sync Dialog (Decentralized Firebase Sync Configuration)
         if (showGoogleLoginDialog) {
             var fbProjectId by remember { mutableStateOf("") }
             var fbAppId by remember { mutableStateOf("") }
@@ -2216,9 +2302,19 @@ fun MainScreen(
 
             var authEmail by remember { mutableStateOf("") }
             var authPassword by remember { mutableStateOf("") }
+            var accountCodeInput by remember { mutableStateOf("") }
+            var showAccountCodeFallback by remember { mutableStateOf(false) }
             var isSignUpTab by remember { mutableStateOf(false) }
             var isLoading by remember { mutableStateOf(false) }
             var isFirebaseConfigExpanded by remember { mutableStateOf(false) }
+
+            val needsConfigCode by SyncManager.lastAuthNeedsConfigCode.collectAsStateWithLifecycle()
+
+            LaunchedEffect(needsConfigCode) {
+                if (needsConfigCode && !isSignUpTab) {
+                    showAccountCodeFallback = true
+                }
+            }
 
             LaunchedEffect(Unit) {
                 val conf = FirebaseConfig.load(context)
@@ -2230,9 +2326,16 @@ fun MainScreen(
                 authPassword = conf.userPassword
             }
 
+            val hasAutoConfigForEmail = remember(authEmail, fbProjectId, fbAppId, fbApiKey) {
+                val clean = authEmail.trim()
+                (clean.isNotBlank() && com.example.sync.AccountConfigStore.getConfigForEmail(context, clean) != null) ||
+                    FirebaseConfig.load(context).isValid() ||
+                    com.example.sync.AccountConfigStore.hasRegistryOrDefaultConfig(context)
+            }
+
             AlertDialog(
-                onDismissRequest = { 
-                    if (!isLoading) showGoogleLoginDialog = false 
+                onDismissRequest = {
+                    if (!isLoading) showGoogleLoginDialog = false
                 },
                 title = {
                     Row(
@@ -2259,118 +2362,136 @@ fun MainScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Enter your own private Firebase project credentials details below to enable fully encrypted, decentralized bidirectional cross-device note sync.",
+                            text = if (firebaseLoggedIn) {
+                                "Your private Firebase project is linked to this account for real-time cross-device sync."
+                            } else if (isSignUpTab) {
+                                "New accounts require your private Firebase project details below. Once created, the config stays attached to your account."
+                            } else {
+                                "Log in with your email and password. Your account's Firebase configuration attaches automatically."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { isFirebaseConfigExpanded = !isFirebaseConfigExpanded }
-                                        .padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "1. Firebase Config Setup",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Icon(
-                                        imageVector = if (isFirebaseConfigExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                        contentDescription = if (isFirebaseConfigExpanded) "Collapse" else "Expand",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                        // Show Firebase Config Setup card ONLY on Create Account tab or optionally collapsed when already logged in
+                        if (isSignUpTab || firebaseLoggedIn) {
+                            LaunchedEffect(isSignUpTab) {
+                                if (isSignUpTab && !firebaseLoggedIn) {
+                                    isFirebaseConfigExpanded = true
                                 }
-
-                                if (isFirebaseConfigExpanded) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    OutlinedTextField(
-                                        value = fbProjectId,
-                                        onValueChange = { fbProjectId = it },
-                                        label = { Text("Project ID") },
-                                        placeholder = { Text("e.g. my-private-notes") },
-                                        modifier = Modifier.fillMaxWidth().testTag("fb_project_id_input"),
-                                        shape = RoundedCornerShape(8.dp),
-                                        singleLine = true
-                                    )
-
-                                    OutlinedTextField(
-                                        value = fbAppId,
-                                        onValueChange = { fbAppId = it },
-                                        label = { Text("App ID (Mobile)") },
-                                        placeholder = { Text("e.g. 1:123456:android:abcd") },
-                                        modifier = Modifier.fillMaxWidth().testTag("fb_app_id_input"),
-                                        shape = RoundedCornerShape(8.dp),
-                                        singleLine = true
-                                    )
-
-                                    OutlinedTextField(
-                                        value = fbApiKey,
-                                        onValueChange = { fbApiKey = it },
-                                        label = { Text("Web API Key") },
-                                        placeholder = { Text("AIzaSy...") },
-                                        modifier = Modifier.fillMaxWidth().testTag("fb_api_key_input"),
-                                        shape = RoundedCornerShape(8.dp),
-                                        singleLine = true
-                                    )
-
-                                    OutlinedTextField(
-                                        value = fbStorageBucket,
-                                        onValueChange = { fbStorageBucket = it },
-                                        label = { Text("Storage Bucket Url") },
-                                        placeholder = { Text("e.g. my-private-notes.appspot.com") },
-                                        modifier = Modifier.fillMaxWidth().testTag("fb_storage_bucket_input"),
-                                        shape = RoundedCornerShape(8.dp),
-                                        singleLine = true
-                                    )
-
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Button(
-                                        onClick = {
-                                            if (fbProjectId.isBlank() || fbAppId.isBlank() || fbApiKey.isBlank()) {
-                                                Toast.makeText(context, "Project ID, App ID, and Web API Key are required!", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                try {
-                                                    val currentConf = FirebaseConfig.load(context)
-                                                    val normalizedBucket = FirebaseConfig.normalizeStorageBucket(fbStorageBucket, fbProjectId)
-                                                    fbStorageBucket = normalizedBucket
-                                                    val newConf = currentConf.copy(
-                                                        projectId = fbProjectId.trim(),
-                                                        appId = fbAppId.trim(),
-                                                        apiKey = fbApiKey.trim(),
-                                                        storageBucket = normalizedBucket,
-                                                        isEnabled = true
-                                                    )
-                                                    FirebaseConfig.save(context, newConf)
-                                                    val reinitApp = FirebaseConfig.initialize(context, newConf)
-                                                    if (reinitApp != null) {
-                                                        Toast.makeText(context, "Configuration successfully saved and initialized!", Toast.LENGTH_LONG).show()
-                                                    } else {
-                                                        Toast.makeText(context, "Saved. Ensure credentials are correct configuration.", Toast.LENGTH_LONG).show()
-                                                    }
-                                                } catch (e: Throwable) {
-                                                    Toast.makeText(context, "Failed to save configuration: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth().testTag("fb_save_config_btn"),
-                                        shape = RoundedCornerShape(8.dp)
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clickable { isFirebaseConfigExpanded = !isFirebaseConfigExpanded }
+                                            .padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("Save Firebase Configuration", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = if (firebaseLoggedIn) "Firebase Project Settings" else "1. Firebase Config Setup (Required)",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            imageVector = if (isFirebaseConfigExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                            contentDescription = if (isFirebaseConfigExpanded) "Collapse" else "Expand",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+
+                                    if (isFirebaseConfigExpanded) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        OutlinedTextField(
+                                            value = fbProjectId,
+                                            onValueChange = { fbProjectId = it },
+                                            label = { Text("Project ID") },
+                                            placeholder = { Text("e.g. my-private-notes") },
+                                            modifier = Modifier.fillMaxWidth().testTag("fb_project_id_input"),
+                                            shape = RoundedCornerShape(8.dp),
+                                            singleLine = true
+                                        )
+
+                                        OutlinedTextField(
+                                            value = fbAppId,
+                                            onValueChange = { fbAppId = it },
+                                            label = { Text("App ID (Mobile)") },
+                                            placeholder = { Text("e.g. 1:123456:android:abcd") },
+                                            modifier = Modifier.fillMaxWidth().testTag("fb_app_id_input"),
+                                            shape = RoundedCornerShape(8.dp),
+                                            singleLine = true
+                                        )
+
+                                        OutlinedTextField(
+                                            value = fbApiKey,
+                                            onValueChange = { fbApiKey = it },
+                                            label = { Text("Web API Key") },
+                                            placeholder = { Text("AIzaSy...") },
+                                            modifier = Modifier.fillMaxWidth().testTag("fb_api_key_input"),
+                                            shape = RoundedCornerShape(8.dp),
+                                            singleLine = true
+                                        )
+
+                                        OutlinedTextField(
+                                            value = fbStorageBucket,
+                                            onValueChange = { fbStorageBucket = it },
+                                            label = { Text("Storage Bucket Url") },
+                                            placeholder = { Text("e.g. my-private-notes.appspot.com") },
+                                            modifier = Modifier.fillMaxWidth().testTag("fb_storage_bucket_input"),
+                                            shape = RoundedCornerShape(8.dp),
+                                            singleLine = true
+                                        )
+
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Button(
+                                            onClick = {
+                                                if (fbProjectId.isBlank() || fbAppId.isBlank() || fbApiKey.isBlank()) {
+                                                    Toast.makeText(context, "Project ID, App ID, and Web API Key are required!", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    try {
+                                                        val currentConf = FirebaseConfig.load(context)
+                                                        val normalizedBucket = FirebaseConfig.normalizeStorageBucket(fbStorageBucket, fbProjectId)
+                                                        fbStorageBucket = normalizedBucket
+                                                        val newConf = currentConf.copy(
+                                                            projectId = fbProjectId.trim(),
+                                                            appId = fbAppId.trim(),
+                                                            apiKey = fbApiKey.trim(),
+                                                            storageBucket = normalizedBucket,
+                                                            isEnabled = true
+                                                        )
+                                                        FirebaseConfig.save(context, newConf)
+                                                        if (firebaseUserEmail?.isNotBlank() == true) {
+                                                            com.example.sync.AccountConfigStore.saveConfigForEmail(context, firebaseUserEmail!!, newConf)
+                                                        }
+                                                        val reinitApp = FirebaseConfig.initialize(context, newConf)
+                                                        if (reinitApp != null) {
+                                                            Toast.makeText(context, "Configuration successfully saved and initialized!", Toast.LENGTH_LONG).show()
+                                                        } else {
+                                                            Toast.makeText(context, "Saved. Ensure credentials are valid.", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    } catch (e: Throwable) {
+                                                        Toast.makeText(context, "Failed to save configuration: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth().testTag("fb_save_config_btn"),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("Save Firebase Configuration", style = MaterialTheme.typography.labelLarge)
+                                        }
                                     }
                                 }
                             }
@@ -2388,7 +2509,7 @@ fun MainScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "2. Remote User Account",
+                                    text = if (firebaseLoggedIn) "Connected Account" else if (isSignUpTab) "2. Create User Account" else "Account Login",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -2451,8 +2572,7 @@ fun MainScreen(
                                                 scope.launch {
                                                     try {
                                                         SyncManager.triggerSyncNow(context, viewModel.repository)
-                                                        // Wait a short duration to let sync finish
-                                                        kotlinx.coroutines.delay(500)
+                                                        kotlinx.coroutines.delay(400)
                                                     } catch (t: Throwable) {
                                                         Toast.makeText(context, "Sync failed: ${t.localizedMessage ?: "Unknown error"}", Toast.LENGTH_SHORT).show()
                                                     } finally {
@@ -2487,25 +2607,44 @@ fun MainScreen(
                                             Text("Log Out")
                                         }
                                     }
-                                } else {
-                                    Text(
-                                        text = "Please verify your Firebase configuration details above before making connection attempts.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                                    )
 
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cfg = FirebaseConfig.load(context)
+                                            if (cfg.isValid()) {
+                                                val code = com.example.sync.AccountConfigStore.buildPortableAccountCode(cfg)
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                cm.setPrimaryClip(android.content.ClipData.newPlainText("PINotes Account Code", code))
+                                                Toast.makeText(context, "Account Code copied! Paste it when logging in on another device or web.", Toast.LENGTH_LONG).show()
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("fb_copy_account_code_btn"),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copy Account Code")
+                                    }
+                                } else {
                                     TabRow(
                                         selectedTabIndex = if (isSignUpTab) 1 else 0,
-                                        modifier = Modifier.fillMaxWidth().height(40.dp)
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
                                     ) {
                                         Tab(
                                             selected = !isSignUpTab,
-                                            onClick = { isSignUpTab = false },
+                                            onClick = {
+                                                isSignUpTab = false
+                                                showAccountCodeFallback = needsConfigCode
+                                            },
                                             text = { Text("Log In", style = MaterialTheme.typography.labelMedium) }
                                         )
                                         Tab(
                                             selected = isSignUpTab,
-                                            onClick = { isSignUpTab = true },
+                                            onClick = {
+                                                isSignUpTab = true
+                                                isFirebaseConfigExpanded = true
+                                                showAccountCodeFallback = false
+                                            },
                                             text = { Text("Create Account", style = MaterialTheme.typography.labelMedium) }
                                         )
                                     }
@@ -2531,30 +2670,68 @@ fun MainScreen(
                                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
                                     )
 
+                                    if (!isSignUpTab && hasAutoConfigForEmail) {
+                                        Text(
+                                            text = "Firebase config attached automatically for this account.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
+                                    // Shown ONLY if user attempts Log In on a fresh device where no config is attached yet
+                                    if (!isSignUpTab && showAccountCodeFallback) {
+                                        OutlinedTextField(
+                                            value = accountCodeInput,
+                                            onValueChange = { accountCodeInput = it },
+                                            label = { Text("Account Code (PINOTES1:...)") },
+                                            placeholder = { Text("Paste Account Code or quick-login link") },
+                                            modifier = Modifier.fillMaxWidth().testTag("fb_account_code_input"),
+                                            shape = RoundedCornerShape(8.dp),
+                                            singleLine = true
+                                        )
+                                        Text(
+                                            text = "On another signed-in device or PINotes Web, tap \"Copy Account Code\" and paste it here once.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
                                     Button(
                                         onClick = {
                                             if (authEmail.isBlank() || authPassword.isBlank()) {
                                                 Toast.makeText(context, "Please enter email and password credentials!", Toast.LENGTH_SHORT).show()
                                                 return@Button
                                             }
-                                            var confState = FirebaseConfig.load(context)
-                                            if (fbProjectId.isNotBlank() && fbAppId.isNotBlank() && fbApiKey.isNotBlank()) {
-                                                val normalizedBucket = FirebaseConfig.normalizeStorageBucket(fbStorageBucket, fbProjectId)
-                                                val candidateConf = confState.copy(
-                                                    projectId = fbProjectId.trim(),
-                                                    appId = fbAppId.trim(),
-                                                    apiKey = fbApiKey.trim(),
-                                                    storageBucket = normalizedBucket,
-                                                    isEnabled = true
-                                                )
-                                                if (candidateConf != confState) {
-                                                    FirebaseConfig.save(context, candidateConf)
-                                                    confState = FirebaseConfig.load(context)
+                                            var explicitCfg: FirebaseConfig? = null
+                                            if (isSignUpTab) {
+                                                if (fbProjectId.isNotBlank() && fbAppId.isNotBlank() && fbApiKey.isNotBlank()) {
+                                                    val normalizedBucket = FirebaseConfig.normalizeStorageBucket(fbStorageBucket, fbProjectId)
+                                                    explicitCfg = FirebaseConfig.sanitized(
+                                                        FirebaseConfig(
+                                                            projectId = fbProjectId.trim(),
+                                                            appId = fbAppId.trim(),
+                                                            apiKey = fbApiKey.trim(),
+                                                            storageBucket = normalizedBucket,
+                                                            isEnabled = true
+                                                        )
+                                                    )
+                                                    FirebaseConfig.save(context, explicitCfg)
+                                                } else {
+                                                    val loaded = FirebaseConfig.load(context)
+                                                    if (!loaded.isValid()) {
+                                                        isFirebaseConfigExpanded = true
+                                                        Toast.makeText(context, "New accounts require Firebase Project ID, App ID, and Web API Key.", Toast.LENGTH_LONG).show()
+                                                        return@Button
+                                                    }
                                                 }
-                                            }
-                                            if (!confState.isValid()) {
-                                                Toast.makeText(context, "Invalid Firebase Configuration! Save project credentials first.", Toast.LENGTH_LONG).show()
-                                                return@Button
+                                            } else if (accountCodeInput.isNotBlank()) {
+                                                val parsed = com.example.sync.AccountConfigStore.parsePortableAccountCodeOrUrl(accountCodeInput)
+                                                if (parsed != null) {
+                                                    explicitCfg = parsed
+                                                } else {
+                                                    Toast.makeText(context, "Invalid Account Code format. Expected PINOTES1:...", Toast.LENGTH_SHORT).show()
+                                                    return@Button
+                                                }
                                             }
                                             isLoading = true
                                             scope.launch {
@@ -2563,15 +2740,25 @@ fun MainScreen(
                                                         context = context,
                                                         email = authEmail.trim(),
                                                         password = authPassword,
-                                                        preferCreateAccount = isSignUpTab
+                                                        preferCreateAccount = isSignUpTab,
+                                                        explicitConfig = explicitCfg
                                                     )
                                                     if (successState) {
-                                                        // Immediately trigger first sync
+                                                        val savedConf = FirebaseConfig.load(context)
+                                                        fbProjectId = savedConf.projectId
+                                                        fbAppId = savedConf.appId
+                                                        fbApiKey = savedConf.apiKey
+                                                        fbStorageBucket = savedConf.storageBucket
+                                                        accountCodeInput = ""
+                                                        showAccountCodeFallback = false
                                                         SyncManager.initializeSync(context, viewModel.repository)
                                                         Toast.makeText(context, "Authenticated successfully: Online sync is active!", Toast.LENGTH_LONG).show()
                                                     } else {
+                                                        if (SyncManager.lastAuthNeedsConfigCode.value && !isSignUpTab) {
+                                                            showAccountCodeFallback = true
+                                                        }
                                                         val errMsg = SyncManager.lastAuthError.value
-                                                            ?: "Authentication failed. Check your credentials or Firebase configuration settings."
+                                                            ?: "Authentication failed. Check your credentials."
                                                         Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
                                                     }
                                                 } catch (t: Throwable) {

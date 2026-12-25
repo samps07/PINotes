@@ -221,10 +221,11 @@ class ShareActivity : ComponentActivity() {
                     updatedNoteFromSchedule = updated
                 }
             )
+            val savedNote = updatedNoteFromSchedule ?: finalNote
             if (updatedNoteFromSchedule != null) {
-                noteDao.updateNote(updatedNoteFromSchedule!!)
+                noteDao.updateNote(savedNote)
             }
-            com.example.sync.SyncManager.triggerSyncNow(this@ShareActivity, repo)
+            com.example.sync.SyncManager.syncSingleNoteFast(this@ShareActivity, savedNote)
             com.example.widget.NotesWidgetProvider.updateAllWidgets(this@ShareActivity)
             Toast.makeText(this@ShareActivity, "Note saved!", Toast.LENGTH_SHORT).show()
             finish()
